@@ -1,0 +1,368 @@
+const app = document.querySelector("#app");
+const dialog = document.querySelector("#sms-dialog");
+const toast = document.querySelector("#toast");
+const paths = {
+  scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1 20 20M14 14l6-6M8.1 15.9 12 12M3 3l1 1"/>',
+  home: '<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M9 21v-8h6v8"/>',
+  users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m3-6a4 4 0 0 1 3 4v2m-5-15a3 3 0 0 1 0 6"/>',
+  orders: '<rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 12h6m-6 4h5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
+  arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
+  message: '<path d="M4 5h16v12H9l-5 4z"/><path d="M8 9h8m-8 4h5"/>',
+  ruler: '<path d="m3 16 13-13 5 5L8 21zM7 12l2 2m2-6 2 2m2-6 2 2"/>',
+};
+const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
+const measureGroups = [
+  ["Kameez", "قمیض", [
+    ["kameezLambai", "Length", "لمبائی"], ["tera", "Shoulder", "تیرا"], ["bazoo", "Sleeve", "بازو"],
+    ["chathi", "Chest", "چھاتی"], ["kamar", "Waist", "کمر"], ["kera", "Kera", "کیرا"],
+  ]],
+  ["Shalwar", "شلوار", [
+    ["shalwarLambai", "Length", "لمبائی"], ["pancha", "Ankle opening", "پائنچہ"], ["chorhai", "Width", "چوڑائی"],
+  ]],
+  ["Stitching details", "سلائی کی تفصیل", [
+    ["collarPattaType", "Collar / band type", "کالر یا پٹہ", true],
+    ["collarPattaSize", "Collar / band size", "کالر کا سائز"],
+    ["kafType", "Cuff type", "کف کی قسم", true], ["kafSize", "Cuff size", "کف کا سائز"],
+    ["pattiKaj", "Buttonholes", "پٹی کے کاج"], ["pattiSize", "Placket size", "پٹی کا سائز"],
+    ["pocketType", "Pocket type", "جیب کی قسم", true], ["pocketSize", "Pocket size", "جیب کا سائز"],
+    ["frontPocket", "Front pocket", "فرنٹ پاکٹ", true], ["frontPocketSize", "Front pocket size", "فرنٹ پاکٹ کا سائز"],
+  ]],
+];
+const nav = [
+  ["home", "home", "Home", "گھر"], ["customers", "users", "Customers", "گاہک"], ["orders", "orders", "Orders", "آرڈر"],
+];
+let lang = localStorage.getItem("darzi-language") || "ur";
+let state = {customers: [], orders: [], autoSms: false};
+let page = "home";
+let editing = null;
+let orderDefault = false;
+let filter = "all";
+let search = "";
+let error = false;
+let loading = true;
+let toastTimer;
+const tr = (en, ur) => lang === "ur" ? ur : en;
+const safe = value => String(value ?? "").replace(/[&<>"']/g, char => (
+  {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[char]
+));
+const dateText = value => value
+  ? new Intl.DateTimeFormat(tr("en-PK", "ur-PK"), {day: "numeric", month: "short", timeZone: "UTC"}).format(new Date(value))
+  : "";
+const customerFor = order => state.customers.find(customer => customer.id === order.customer_id);
+const smsLink = (phone, message) => `sms:${phone}${/iPhone|iPad|iPod/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(message)}`;
+
+async function api(path, data) {
+  const response = await fetch(path, data === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
+  });
+  if (!response.ok) throw new Error(String(response.status));
+  return response.json();
+}
+
+async function refresh() {
+  try {
+    state = await api("/api/state");
+    error = false;
+  } catch {
+    error = true;
+  }
+  loading = false;
+}
+
+function notify(message) {
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 4500);
+}
+
+function go(next) {
+  page = next;
+  search = "";
+  if (next !== "orders") filter = "all";
+  render();
+  window.scrollTo({top: 0, behavior: "instant"});
+}
+
+function edit(customer, newOrder = false) {
+  editing = customer;
+  orderDefault = newOrder;
+  go("form");
+  document.querySelector("[name=name]").focus();
+}
+
+function navigation() {
+  return nav.map(([route, symbol, en, ur]) => `
+    <button data-page="${route}" class="nav-item ${page === route ? "active" : ""}" ${page === route ? 'aria-current="page"' : ""}>
+      ${icon(symbol)}<span>${tr(en, ur)}</span>
+    </button>`).join("");
+}
+
+function render() {
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ur" ? "rtl" : "ltr";
+  app.innerHTML = `
+    <aside class="sidebar">
+      <button class="brand" data-page="home"><span class="brand-icon">${icon("scissors")}</span>
+        <span><strong>Darzi Desk</strong><small>${tr("TAILOR SHOP", "درزی کی دکان")}</small></span>
+      </button>
+      <nav aria-label="${tr("Main navigation", "مینو")}">${navigation()}</nav>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <button class="brand mobile-brand" data-page="home"><span class="brand-icon">${icon("scissors")}</span><strong>Darzi Desk</strong></button>
+        <span class="breadcrumb">${tr("Tailor shop", "درزی کی دکان")} <span>/</span> <strong>${pageTitle()}</strong></span>
+        <button class="language" id="language" lang="${tr("ur", "en")}">${tr("اردو", "English")}</button>
+      </header>
+      <main>${page === "home" ? home() : page === "form" ? form() : listing()}</main>
+    </div>
+    <nav class="bottom-nav" aria-label="${tr("Main navigation", "مینو")}">${navigation()}</nav>`;
+}
+
+function pageTitle() {
+  const current = nav.find(item => item[0] === page);
+  return current ? tr(current[2], current[3]) : tr("Measurements", "ناپ");
+}
+
+function home() {
+  const pending = state.orders.filter(order => order.status === "pending").length;
+  return `
+    <section class="hero">
+      <div class="hero-copy">
+        <h1>${tr("Your tailor shop", "آپ کی درزی کی دکان")}</h1>
+        <p>${tr("Save measurements, track orders, and let customers know when their clothes are ready.", "ناپ محفوظ کریں، آرڈر دیکھیں اور کپڑے تیار ہوں تو گاہک کو بتائیں۔")}</p>
+        <button class="button hero-button" data-new>${icon("plus")} ${tr("New measurement", "نیا ناپ")}</button>
+      </div>
+    </section>
+    <section class="stats" aria-label="${tr("Shop summary", "دکان کا خلاصہ")}">
+      ${stat("users", state.customers.length, tr("Customers", "گاہک"), "customers", "mint")}
+      ${stat("clock", pending, tr("In progress", "زیرِ کام"), "orders", "sand", "pending")}
+      ${stat("check", state.orders.length - pending, tr("Ready for pickup", "تیار کپڑے"), "orders", "sky", "ready")}
+    </section>
+    <section class="activity">
+      <div class="section-head"><div><h2>${tr("Recent orders", "حالیہ آرڈر")}</h2>
+        <p>${tr("See what’s being stitched and what’s ready.", "دیکھیں کون سے کپڑے سل رہے ہیں اور کون سے تیار ہیں۔")}</p></div>
+        <button class="text-button" data-page="orders">${tr("All orders", "تمام آرڈر")} ${icon("arrow")}</button>
+      </div>
+      <div class="records">${loading || error ? empty("orders") : state.orders.length ? state.orders.slice(0, 5).map(orderRow).join("") : empty("orders", true)}</div>
+    </section>`;
+}
+
+function stat(symbol, count, label, route, color, status = "all") {
+  return `<button class="stat" data-page="${route}" data-filter="${status}">
+    <span class="stat-icon ${color}">${icon(symbol)}</span>
+    <span class="stat-copy"><strong>${loading || error ? "–" : count}</strong><span>${label}</span></span>
+    <span class="stat-arrow">${icon("arrow")}</span>
+  </button>`;
+}
+
+function empty(type, onHome = false) {
+  const title = loading ? tr("Loading…", "کھل رہا ہے…") : error
+    ? tr("Couldn’t load your records", "ریکارڈ نہیں کھل سکا")
+    : type === "orders" ? tr("No orders yet", "کوئی آرڈر نہیں") : tr("No customers yet", "کوئی گاہک نہیں");
+  return `<div class="empty">
+    <div class="empty-icon">${icon(type === "orders" ? "orders" : "users")}</div>
+    <h3>${title}</h3>
+    ${error ? `<button class="text-button" data-retry>${tr("Try again", "دوبارہ کوشش کریں")}</button>` : ""}
+    ${onHome && !error && !loading ? `<p>${tr("Take a measurement and save it with a new order.", "ناپ لیں اور نئے آرڈر کے ساتھ محفوظ کریں۔")}</p>
+      <button class="text-button" data-new>${icon("plus")} ${tr("Add first measurement", "پہلا ناپ شامل کریں")}</button>` : ""}
+  </div>`;
+}
+
+function orderRow(order) {
+  const customer = customerFor(order);
+  const ready = order.status === "ready";
+  const labels = {
+    manual: tr("SMS to send", "پیغام بھیجیں"),
+    queued: tr("SMS queued", "پیغام بھیجنے کی قطار میں"),
+    failed: tr("SMS rejected", "پیغام قبول نہیں ہوا"),
+    unknown: tr("SMS status unknown", "پیغام کی حالت معلوم نہیں"),
+    sending: tr("SMS status pending", "پیغام کی حالت زیرِ انتظار"),
+  };
+  return `<article class="record">
+    <span class="avatar" aria-hidden="true">${icon("orders")}</span>
+    <div class="record-copy"><strong><bdi>${safe(customer?.name)}</bdi></strong>
+      <small>#${order.id} · ${order.due ? tr("Due", "تاریخ") + " " + dateText(order.due) : dateText(order.created_at)}${ready ? " · " + (labels[order.sms] || "") : ""}</small>
+    </div>
+    <span class="badge ${ready ? "ready" : ""}">${ready ? tr("Ready", "تیار") : tr("In progress", "زیرِ کام")}</span>
+    ${ready
+      ? (["manual", "failed"].includes(order.sms) ? `<a class="button secondary small" href="${safe(smsLink(order.recipient, order.message))}">${icon("message")} ${tr("SMS", "پیغام")}</a>` : "")
+      : `<button class="button secondary small" data-ready="${order.id}">${icon("check")} ${tr("Mark ready", "تیار ہوگیا")}</button>`}
+  </article>`;
+}
+
+function customerRow(customer) {
+  return `<article class="record"><span class="avatar">${icon("users")}</span>
+    <div class="record-copy"><strong><bdi>${safe(customer.name)}</bdi></strong><small><bdi>${safe(customer.phone)}</bdi></small></div>
+    <button class="button secondary small" data-edit="${customer.id}">${icon("ruler")} ${tr("Measurements", "ناپ")}</button>
+    <button class="button primary small" data-order="${customer.id}">${icon("plus")} ${tr("Order", "آرڈر")}</button>
+  </article>`;
+}
+
+function results() {
+  if (error || loading) return empty(page);
+  const term = search.toLowerCase().trim();
+  const number = term.replace(/[\s()-]/g, "");
+  const matches = customer => customer && (
+    customer.name.toLowerCase().includes(term) ||
+    (number && (customer.phone.includes(number) ||
+      (customer.phone.startsWith("+92") && ("0" + customer.phone.slice(3)).includes(number))))
+  );
+  const rows = page === "customers"
+    ? state.customers.filter(matches).map(customerRow)
+    : state.orders.filter(order => (filter === "all" || order.status === filter) && matches(customerFor(order))).map(orderRow);
+  if (rows.length) return rows.join("");
+  return search || filter !== "all" ? `<div class="empty"><h3>${tr("No matching records", "کوئی ریکارڈ نہیں ملا")}</h3></div>` : empty(page);
+}
+
+function listing() {
+  return `<section class="list-page">
+    <div class="section-head"><div><h1>${pageTitle()}</h1><p>${page === "customers"
+      ? tr("Find saved measurements or start a repeat order.", "محفوظ ناپ دیکھیں یا دوبارہ آرڈر بنائیں۔")
+      : tr("Manage stitching and notify customers when clothes are ready.", "سلائی کے آرڈر دیکھیں اور کپڑے تیار ہوں تو بتائیں۔")}</p></div>
+      <button class="button primary" data-new>${icon("plus")} ${tr("New measurement", "نیا ناپ")}</button>
+    </div>
+    <label class="search">${icon("search")}<input id="search" type="search" aria-label="${tr("Search name or phone", "نام یا نمبر تلاش کریں")}" placeholder="${tr("Search name or phone", "نام یا نمبر تلاش کریں")}" value="${safe(search)}"></label>
+    ${page === "orders" ? `<div class="filters">${[
+      ["all", "All", "تمام"], ["pending", "In progress", "زیرِ کام"], ["ready", "Ready", "تیار"],
+    ].map(([value, en, ur]) => `<button data-status="${value}" class="${filter === value ? "selected" : ""}" aria-pressed="${filter === value}">${tr(en, ur)}</button>`).join("")}</div>` : ""}
+    <div class="records" id="results">${results()}</div>
+  </section>`;
+}
+
+function form() {
+  const field = ([key, en, ur, text]) => `<label>${tr(en, ur)}<input name="${key}" inputmode="${text ? "text" : "decimal"}" maxlength="60" placeholder="—" value="${safe(editing?.measurements[key])}"></label>`;
+  const group = ([en, ur, fields], index) => index < 2
+    ? `<section class="form-card"><h2>${icon("ruler")} ${tr(en, ur)}</h2><div class="form-grid measurements">${fields.map(field).join("")}</div></section>`
+    : `<details class="form-card"><summary>${tr(en, ur)}</summary><div class="form-grid measurements">${fields.map(field).join("")}</div></details>`;
+  return `<section class="form-page">
+    <button class="text-button back" data-page="${editing ? "customers" : "home"}">${icon("arrow")} ${tr("Back", "واپس")}</button>
+    <h1>${editing ? (orderDefault ? tr("New order", "نیا آرڈر") : tr("Saved measurements", "محفوظ ناپ")) : tr("New measurement", "نیا ناپ")}</h1>
+    <form id="measurement-form">
+      <section class="form-card"><h2>${icon("users")} ${tr("Customer details", "گاہک کی تفصیل")}</h2>
+        <div class="form-grid">
+          <label>${tr("Full name", "پورا نام")}<input name="name" maxlength="100" autocomplete="off" required value="${safe(editing?.name)}"></label>
+          <label>${tr("Mobile number", "موبائل نمبر")}<input name="phone" type="tel" dir="ltr" placeholder="03XX XXXXXXX" maxlength="25" autocomplete="off" required value="${safe(editing?.phone)}"></label>
+        </div>
+      </section>
+      <p class="form-hint">${tr("Measurements in inches. Fill in the boxes you need.", "ناپ انچ میں لکھیں۔ صرف ضروری خانے بھریں۔")}</p>
+      ${measureGroups.map(group).join("")}
+      <section class="form-card">
+        <label>${tr("Notes", "مزید تفصیل")}<textarea name="notes" maxlength="500" rows="2">${safe(editing?.notes)}</textarea></label>
+        <label class="checkbox"><input type="checkbox" name="newOrder" ${orderDefault ? "checked" : ""}> ${tr("Add a stitching order", "سلائی کا آرڈر بنائیں")}</label>
+        <label data-due ${orderDefault ? "" : "hidden"}>${tr("Pickup date (optional)", "کپڑے لینے کی تاریخ")}<input name="due" type="date"></label>
+      </section>
+      <p id="form-error" role="alert" hidden></p>
+      <button class="button primary save" type="submit">${icon("check")} ${tr("Save measurements", "ناپ محفوظ کریں")}</button>
+    </form>
+  </section>`;
+}
+
+async function load() {
+  await refresh();
+  if (page !== "form") render();
+}
+
+function showSms(result) {
+  if (!["manual", "failed"].includes(result.sms)) {
+    notify(result.sms === "queued"
+      ? tr("Clothes marked ready. SMS accepted by the provider.", "کپڑے تیار ہیں۔ پیغام بھیجنے کے لیے قبول ہوگیا۔")
+      : tr("Clothes marked ready. Check SMS status with your provider.", "کپڑے تیار ہیں۔ پیغام کی حالت اپنی سروس سے دیکھیں۔"));
+    return;
+  }
+  dialog.innerHTML = `<div class="empty-icon">${icon("message")}</div>
+    <h2>${tr("Clothes are ready", "کپڑے تیار ہیں")}</h2>
+    <p>${result.sms === "failed" ? tr("The SMS provider rejected this message. Send it from your phone.", "پیغام قبول نہیں ہوا۔ اپنے فون سے بھیجیں۔") : tr("Open your phone’s SMS app, then tap Send.", "فون کی میسج ایپ کھولیں، پھر بھیجیں۔")}</p>
+    <blockquote><bdi>${safe(result.message)}</bdi></blockquote>
+    <div class="dialog-actions"><form method="dialog"><button class="button secondary">${tr("Close", "بند کریں")}</button></form>
+      <a class="button primary" href="${safe(smsLink(result.phone, result.message))}">${icon("message")} ${tr("Open SMS", "پیغام کھولیں")}</a></div>`;
+  dialog.showModal();
+}
+
+app.addEventListener("click", async event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.id === "language") {
+    lang = tr("ur", "en");
+    localStorage.setItem("darzi-language", lang);
+    if (page === "form") {
+      const current = Object.fromEntries(new FormData(document.querySelector("form")));
+      const expanded = document.querySelector("details").open;
+      render();
+      const fields = document.querySelector("form").elements;
+      for (const [key, value] of Object.entries(current)) {
+        if (key !== "newOrder") fields[key].value = value;
+      }
+      fields.newOrder.checked = Boolean(current.newOrder);
+      document.querySelector("[data-due]").hidden = !current.newOrder;
+      document.querySelector("details").open = expanded;
+    } else render();
+    return;
+  }
+  if (button.dataset.page) {
+    filter = button.dataset.filter || "all";
+    go(button.dataset.page);
+  }
+  if ("new" in button.dataset) edit(null, true);
+  if ("retry" in button.dataset) await load();
+  if (button.dataset.status) {
+    filter = button.dataset.status;
+    render();
+  }
+  const customerId = Number(button.dataset.edit || button.dataset.order);
+  if (customerId) edit(state.customers.find(customer => customer.id === customerId), Boolean(button.dataset.order));
+  if (button.dataset.ready) {
+    button.disabled = true;
+    try {
+      const result = await api(`/api/orders/${button.dataset.ready}/ready`, {});
+      await load();
+      showSms(result);
+    } catch {
+      button.disabled = false;
+      notify(tr("Couldn’t update the order. Try again.", "آرڈر محفوظ نہیں ہوا۔ دوبارہ کوشش کریں۔"));
+    }
+  }
+});
+
+app.addEventListener("input", event => {
+  if (event.target.id === "search") {
+    search = event.target.value;
+    document.querySelector("#results").innerHTML = results();
+  }
+  if (event.target.name === "newOrder") document.querySelector("[data-due]").hidden = !event.target.checked;
+});
+
+app.addEventListener("submit", async event => {
+  if (event.target.id !== "measurement-form") return;
+  event.preventDefault();
+  const values = new FormData(event.target);
+  const input = {
+    id: editing?.id, name: values.get("name"), phone: values.get("phone"),
+    notes: values.get("notes"), due: values.get("due"), newOrder: values.has("newOrder"),
+    measurements: Object.fromEntries(measureGroups.flatMap(group => group[2]).map(([key]) => [key, values.get(key)])),
+  };
+  const submit = event.submitter;
+  submit.disabled = true;
+  try {
+    await api("/api/customers", input);
+    await refresh();
+    go(input.newOrder ? "orders" : "customers");
+    notify(tr("Measurements saved", "ناپ محفوظ ہوگئے"));
+  } catch (err) {
+    const formError = document.querySelector("#form-error");
+    if (!formError || !event.target.isConnected) return;
+    formError.textContent = err.message === "400"
+      ? tr("Enter a name and a valid mobile number.", "نام اور درست موبائل نمبر لکھیں۔")
+      : tr("Couldn’t save. Check your connection and try again.", "ناپ محفوظ نہیں ہوئے۔ دوبارہ کوشش کریں۔");
+    formError.hidden = false;
+    submit.disabled = false;
+  }
+});
+
+render();
+load();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

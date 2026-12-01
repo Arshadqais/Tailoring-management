@@ -1,0 +1,45 @@
+# Darzi Desk
+
+A small, installable web app for a tailor shop. It opens in Urdu, with an English switch. Save a customer's phone number and Kameez/Shalwar measurements, reuse the latest saved measurements for repeat orders, and mark clothes ready for pickup.
+
+## Run on the development machine
+
+The app uses Python 3.10+ and SQLite from the Python standard library.
+
+```sh
+python3 server.py
+```
+
+The development server listens at `127.0.0.1:3000` by default. It requires no external account in phone SMS mode.
+
+## Use on a phone
+
+Host the app on a private HTTPS deployment with a persistent volume. Configure the host to run `python3 server.py`, set `TAILOR_HOST=0.0.0.0` and a strong `TAILOR_PASSWORD` in its secret settings, and set `TAILOR_DB` to a database path on the persistent volume. Use the username `tailor`. Terminate HTTPS at the hosting proxy. The development server is meant to sit behind that proxy. Restrict access to the shop's users.
+
+Open the HTTPS address on the phone and choose **Add to Home Screen** or **Install app** in the browser menu. Internet access to the server is required for saving and retrieving measurements.
+
+1. Tap **نیا ناپ**, enter the customer's name, mobile number, and the measurements you need, then tap **ناپ محفوظ کریں**. The form creates a stitching order by default.
+2. Under **گاہک**, search by name or number, open saved measurements, or create another order.
+3. Under **آرڈر**, tap **تیار ہوگیا**. In phone SMS mode, tap **پیغام کھولیں**, then tap **Send** in the phone's SMS app.
+
+## Automatic SMS
+
+Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM` in the deployment's secret settings. `TWILIO_FROM` can be an SMS-capable sender or a Twilio Messaging Service SID. The server needs HTTPS access to `api.twilio.com`. Verify which sender and account permissions support delivery to your customers' country before going live.
+
+Once configured, marking an order ready submits its SMS to Twilio. The app shows whether Twilio accepted it for delivery. Check actual delivery in Twilio's messaging logs. If the response is uncertain, check those logs before sending again.
+
+## Keep records long term
+
+The database defaults to `data/tailor.sqlite3`. Data is stored on the server and is shared across devices using that deployment. Keep the database on persistent storage and back it up regularly to a separate secure location. For a consistent SQLite backup while the server runs:
+
+```sh
+python3 - /path/to/live.sqlite3 /path/to/dated-backup.sqlite3 <<'PY'
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as live, sqlite3.connect(sys.argv[2]) as backup:
+    live.backup(backup)
+PY
+```
+
+The uploaded website's files define the old form. Any records previously saved in a browser stay in that browser's local storage and are not included in the uploaded source files.
