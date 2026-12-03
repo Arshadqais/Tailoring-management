@@ -32,7 +32,7 @@ const measureGroups = [
       ["collar", "Collar", "کالر"], ["band", "Band", "بین"],
     ]],
     ["cuffStyle", "Cuff / plain sleeve", "کف / آستین سادہ", [
-      ["cuff", "Cuff", "کف"], ["plainSleeve", "Plain sleeve", "آستین سادہ"],
+      ["cuff", "Cuff", "کف ہے"], ["plainSleeve", "Plain sleeve", "آستین سادہ ہے"],
     ]],
     ["kafSize", "Cuff / plain sleeve measurement", "کف / آستین سادہ کا ناپ"],
     ["frontPocket", "Front pocket", "فرنٹ جیب", [
@@ -318,6 +318,15 @@ function form() {
     const value = editing?.measurements[key] ?? "";
     if (!Array.isArray(options)) {
       return `<label>${tr(en, ur)}<input name="${key}" inputmode="${options ? "text" : "decimal"}" maxlength="60" placeholder="—" value="${safe(value)}"></label>`;
+    }
+    if (key === "cuffStyle") {
+      return `<fieldset class="cuff-choice">
+        <legend>${tr(en, ur)}</legend>
+        ${options.map(([option, labelEn, labelUr]) => `<label class="cuff-option">
+          <input type="radio" name="${key}" value="${option}" ${option === value ? "checked" : ""}>
+          <span>${tr(labelEn, labelUr)}</span>
+        </label>`).join("")}
+      </fieldset>`;
     }
     const choices = value && !options.some(([option]) => option === value)
       ? [[value, value, value], ...options]
