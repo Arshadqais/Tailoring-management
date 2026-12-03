@@ -31,7 +31,7 @@ const measureGroups = [
     ["collarPattaType", "Collar / band", "کالر / بین", [
       ["collar", "Collar", "کالر"], ["band", "Band", "بین"],
     ]],
-    ["collarPattaSize", "Collar / band size", "کالر / بین کا سائز"],
+    ["collarPattaSize", "Size", "سائز"],
     ["cuffStyle", "Cuff / plain sleeve", "کف / آستین سادہ", [
       ["cuff", "Cuff", "کف ہے"], ["plainSleeve", "Plain sleeve", "آستین سادہ ہے"],
     ]],
@@ -74,6 +74,11 @@ const dateText = value => value
   ? new Intl.DateTimeFormat(tr("en-PK", "ur-PK"), {day: "numeric", month: "short", timeZone: "UTC"}).format(new Date(value))
   : "";
 const customerFor = order => state.customers.find(customer => customer.id === order.customer_id);
+const collarSizeLabels = type => {
+  if (type === "collar") return ["Collar size", "کالر کا سائز"];
+  if (type === "band") return ["Band size", "بین کا سائز"];
+  return ["Size", "سائز"];
+};
 const serial = id => String(id).padStart(3, "0");
 const localPhone = phone => phone.startsWith("+92") ? "0" + phone.slice(3) : phone;
 const smsLink = (phone, message) => `sms:${phone}${/iPhone|iPad|iPod/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(message)}`;
@@ -325,6 +330,13 @@ function listing() {
 function form() {
   const field = ([key, en, ur, options]) => {
     const value = editing?.measurements[key] ?? "";
+    if (key === "collarPattaSize") {
+      const type = editing?.measurements.collarPattaType;
+      return `<label data-collar-size ${type ? "" : "hidden"}>
+        <span>${tr(...collarSizeLabels(type))}</span>
+        <input name="${key}" inputmode="decimal" maxlength="60" placeholder="—" value="${safe(value)}">
+      </label>`;
+    }
     if (!Array.isArray(options)) {
       return `<label>${tr(en, ur)}<input name="${key}" inputmode="${options ? "text" : "decimal"}" maxlength="60" placeholder="—" value="${safe(value)}"></label>`;
     }
@@ -411,7 +423,8 @@ function showSlip(details, customerId, order = null) {
   const measurements = ([, , fields]) => fields.map(([key, , ur, options]) => {
     const value = details.measurements[key];
     const choice = Array.isArray(options) ? options.find(([option]) => option === value) : null;
-    return pair(ur, choice?.[2] ?? value);
+    const label = key === "collarPattaSize" ? collarSizeLabels(details.measurements.collarPattaType)[1] : ur;
+    return pair(label, choice?.[2] ?? value);
   }).join("");
   const legacyPayment = order && details.advance != null
     ? pair("ایڈوانس", money(details.advance)) + pair("باقی رقم", money(details.price == null ? null : details.price - details.advance))
@@ -501,6 +514,7 @@ app.addEventListener("click", async event => {
       }
       fields.newOrder.checked = Boolean(current.newOrder);
       toggleOrderDetails(Boolean(current.newOrder));
+      updateCollarSize(fields.collarPattaType.value);
     } else render();
     return;
   }
@@ -552,6 +566,12 @@ function toggleOrderDetails(visible) {
   details.disabled = !visible;
 }
 
+function updateCollarSize(type) {
+  const size = document.querySelector("[data-collar-size]");
+  size.hidden = !type;
+  size.querySelector("span").textContent = tr(...collarSizeLabels(type));
+}
+
 app.addEventListener("input", event => {
   const searchField = event.target.dataset.search;
   if (searchField) {
@@ -559,6 +579,7 @@ app.addEventListener("input", event => {
     document.querySelector("#results").innerHTML = results();
   }
   if (event.target.name === "newOrder") toggleOrderDetails(event.target.checked);
+  if (event.target.name === "collarPattaType") updateCollarSize(event.target.value);
 });
 
 async function submitLogin(event) {
