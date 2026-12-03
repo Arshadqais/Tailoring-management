@@ -22,6 +22,7 @@ const measureGroups = [
     ["kameezLambai", "Kameez length", "قمیض لمبائی"],
     ["tera", "Shoulder", "تیرا"],
     ["bazoo", "Sleeve", "بازو"],
+    ["chathi", "Chest", "چھاتی"],
     ["shirtWidth", "Kameez width", "چوڑائی"],
     ["shalwarLambai", "Shalwar length", "شلوار لمبائی"],
     ["pancha", "Ankle opening", "پائنچہ"],
@@ -30,9 +31,10 @@ const measureGroups = [
     ["collarPattaType", "Collar / band", "کالر / بین", [
       ["collar", "Collar", "کالر"], ["band", "Band", "بین"],
     ]],
-    ["kafType", "Cuff type", "کف کی قسم", [
-      ["pleated", "With pleat", "پلیٹ والا"], ["plain", "Without pleat", "بغیر پلیٹ"],
+    ["cuffStyle", "Cuff / plain sleeve", "کف / آستین سادہ", [
+      ["cuff", "Cuff", "کف"], ["plainSleeve", "Plain sleeve", "آستین سادہ"],
     ]],
+    ["kafSize", "Cuff / plain sleeve measurement", "کف / آستین سادہ کا ناپ"],
     ["frontPocket", "Front pocket", "فرنٹ جیب", [
       ["yes", "Yes", "ہاں"], ["no", "No", "نہیں"],
     ]],
@@ -42,7 +44,10 @@ const measureGroups = [
     ["hemShape", "Hem shape", "دامن", [
       ["round", "Round", "گول"], ["square", "Square", "چورس"],
     ]],
-    ["buttonColor", "Button / buttonhole color", "بٹن / کاج کا رنگ", true],
+    ["buttonType", "Button type", "بٹن کی قسم", [
+      ["ring", "Ring button", "رِنگ بٹن"], ["buttonhole", "Kaaj button", "کاج بٹن"],
+      ["forpart", "Forpart button", "فور پارٹ بٹن"],
+    ]],
   ]],
 ];
 const measureFields = measureGroups.flatMap(group => group[2]);
@@ -68,6 +73,9 @@ const dateText = value => value
   ? new Intl.DateTimeFormat(tr("en-PK", "ur-PK"), {day: "numeric", month: "short", timeZone: "UTC"}).format(new Date(value))
   : "";
 const customerFor = order => state.customers.find(customer => customer.id === order.customer_id);
+const serial = id => "N-" + String(id).padStart(3, "0");
+const localPhone = phone => phone.startsWith("+92") ? "0" + phone.slice(3) : phone;
+const searchHint = () => tr("Search by name, mobile, or measurement number", "نام، موبائل نمبر یا ناپ نمبر تلاش کریں");
 const smsLink = (phone, message) => `sms:${phone}${/iPhone|iPad|iPod/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(message)}`;
 
 async function api(path, data) {
@@ -87,8 +95,7 @@ async function api(path, data) {
     render();
   }
   if (!response.ok) {
-    const details = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(String(response.status)), {code: details.error});
+    throw new Error(String(response.status));
   }
   return response.json();
 }
@@ -145,6 +152,9 @@ function loginScreen() {
       <div class="login-body">
         <h1 id="login-title" lang="en" dir="ltr">Jalal Tailors</h1>
         <form id="login-form">
+          <label>${tr("Username", "یوزر نیم")}
+            <input name="username" autocomplete="username" required maxlength="64" dir="ltr" value="jalal" autocapitalize="none" spellcheck="false">
+          </label>
           <label>${tr("Password", "پاس ورڈ")}
             <input type="password" name="password" autocomplete="current-password" required maxlength="256" dir="ltr">
           </label>
@@ -261,20 +271,25 @@ function orderRow(order) {
 
 function customerRow(customer) {
   return `<article class="record"><span class="avatar">${icon("users")}</span>
-    <div class="record-copy"><strong><bdi>${safe(customer.name)}</bdi></strong><small><bdi>${safe(customer.phone)}</bdi></small></div>
-    <button class="button secondary small" data-edit="${customer.id}">${icon("ruler")} ${tr("Measurements", "ناپ")}</button>
-    <button class="button primary small" data-order="${customer.id}">${icon("plus")} ${tr("Order", "آرڈر")}</button>
+    <div class="record-copy"><strong><bdi>${safe(customer.name)}</bdi></strong>
+      <small><bdi>${safe(localPhone(customer.phone))}</bdi> · <bdi>${serial(customer.id)}</bdi></small></div>
+    <div class="record-actions">
+      <button class="button secondary small" data-edit="${customer.id}">${icon("ruler")} ${tr("Edit measurements", "ناپ بدلیں")}</button>
+      <button class="button secondary small" data-print-customer="${customer.id}">${icon("print")} ${tr("Print measurements", "ناپ پرنٹ کریں")}</button>
+      <button class="button primary small" data-order="${customer.id}">${icon("plus")} ${tr("New order", "نیا آرڈر")}</button>
+    </div>
   </article>`;
 }
 
 function results() {
   if (error || loading) return empty(page);
-  const term = search.toLowerCase().trim();
-  const number = term.replace(/[\s()-]/g, "");
+  const term = search.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+  const digits = term.replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) % 16));
+  const number = /^[+\d ()-]+$/.test(digits) ? digits.replace(/\D/g, "") : "";
   const matches = customer => customer && (
-    customer.name.toLowerCase().includes(term) ||
-    (number && (customer.phone.includes(number) ||
-      (customer.phone.startsWith("+92") && ("0" + customer.phone.slice(3)).includes(number))))
+    customer.name.toLocaleLowerCase().replace(/\s+/g, " ").includes(term) ||
+    serial(customer.id).toLowerCase().includes(digits) ||
+    (number && (customer.phone.slice(1).includes(number) || localPhone(customer.phone).includes(number)))
   );
   const rows = page === "customers"
     ? state.customers.filter(matches).map(customerRow)
@@ -290,7 +305,7 @@ function listing() {
       : tr("Manage stitching and notify customers when clothes are ready.", "سلائی کے آرڈر دیکھیں اور کپڑے تیار ہوں تو بتائیں۔")}</p></div>
       <button class="button primary" data-new>${icon("plus")} ${tr("New measurement", "نیا ناپ")}</button>
     </div>
-    <label class="search">${icon("search")}<input id="search" type="search" aria-label="${tr("Search name or phone", "نام یا نمبر تلاش کریں")}" placeholder="${tr("Search name or phone", "نام یا نمبر تلاش کریں")}" value="${safe(search)}"></label>
+    <label class="search">${icon("search")}<input id="search" type="search" aria-label="${searchHint()}" placeholder="${searchHint()}" value="${safe(search)}"></label>
     ${page === "orders" ? `<div class="filters">${[
       ["all", "All", "تمام"], ["pending", "In progress", "زیرِ کام"], ["ready", "Ready", "تیار"],
     ].map(([value, en, ur]) => `<button data-status="${value}" class="${filter === value ? "selected" : ""}" aria-pressed="${filter === value}">${tr(en, ur)}</button>`).join("")}</div>` : ""}
@@ -312,31 +327,38 @@ function form() {
       ${choices.map(([option, labelEn, labelUr]) => `<option value="${safe(option)}" ${option === value ? "selected" : ""}>${safe(tr(labelEn, labelUr))}</option>`).join("")}
     </select></label>`;
   };
-  const group = ([en, ur, fields]) => `<section class="form-card"><h2>${icon("ruler")} ${tr(en, ur)}</h2>
-    <div class="form-grid measurements">${fields.map(field).join("")}</div></section>`;
+  const group = ([en, ur, fields]) => {
+    const inputs = fields.map(field);
+    if (fields[1]?.[0] === "cuffStyle") inputs.splice(1, 2, `<div class="cuff-fields">${inputs[1]}${inputs[2]}</div>`);
+    return `<section class="form-card"><h2>${icon("ruler")} ${tr(en, ur)}</h2>
+      <div class="form-grid measurements">${inputs.join("")}</div></section>`;
+  };
   return `<section class="form-page">
     <button class="text-button back" data-page="${editing ? "customers" : "home"}">${icon("arrow")} ${tr("Back", "واپس")}</button>
     <h1>${editing ? (orderDefault ? tr("New order", "نیا آرڈر") : tr("Saved measurements", "محفوظ ناپ")) : tr("New measurement", "نیا ناپ")}</h1>
     <form id="measurement-form">
       <section class="form-card"><h2>${icon("users")} ${tr("Customer details", "گاہک کی تفصیل")}</h2>
+        ${editing ? `<p class="form-serial">${tr("Measurement no.", "ناپ نمبر")} <bdi>${serial(editing.id)}</bdi></p>` : ""}
         <div class="form-grid">
           <label>${tr("Full name", "پورا نام")}<input name="name" maxlength="100" autocomplete="off" required value="${safe(editing?.name)}"></label>
           <label>${tr("Mobile number", "موبائل نمبر")}<input name="phone" type="tel" dir="ltr" placeholder="03XX XXXXXXX" maxlength="25" autocomplete="off" required value="${safe(editing?.phone)}"></label>
         </div>
       </section>
       <p class="form-hint">${tr("Measurements in inches. Fill in the boxes you need.", "ناپ انچ میں لکھیں۔ صرف ضروری خانے بھریں۔")}</p>
-      ${measureGroups.map(group).join("")}
+      <div class="measure-sections">${measureGroups.map(group).join("")}</div>
       <section class="form-card">
         <label>${tr("Notes", "مزید تفصیل")}<textarea name="notes" maxlength="500" rows="2">${safe(editing?.notes)}</textarea></label>
         <label class="checkbox"><input type="checkbox" name="newOrder" ${orderDefault ? "checked" : ""}> ${tr("Add a stitching order", "سلائی کا آرڈر بنائیں")}</label>
         <fieldset class="form-grid order-details" data-order-details ${orderDefault ? "" : "hidden disabled"}>
           <label>${tr("Pickup date", "واپسی تاریخ")}<input name="due" type="date"></label>
           <label>${tr("Price (Rs.)", "قیمت (روپے)")}<input name="price" type="number" inputmode="numeric" min="0" max="999999999" step="1"></label>
-          <label>${tr("Advance (Rs.)", "ایڈوانس (روپے)")}<input name="advance" type="number" inputmode="numeric" min="0" max="999999999" step="1"></label>
         </fieldset>
       </section>
       <p id="form-error" role="alert" hidden></p>
-      <button class="button primary save" type="submit">${icon("check")} ${tr("Save measurements", "ناپ محفوظ کریں")}</button>
+      <div class="save-actions">
+        <button class="button primary save" type="submit">${icon("check")} ${tr("Save measurements", "ناپ محفوظ کریں")}</button>
+        <button class="button secondary save" type="submit" value="print">${icon("print")} ${tr("Save & print", "محفوظ کریں اور پرنٹ کریں")}</button>
+      </div>
     </form>
   </section>`;
 }
@@ -346,22 +368,43 @@ async function load() {
   if (!signedIn || page !== "form") render();
 }
 
-function showReceipt(order) {
+async function openOrderSlip(id) {
+  const order = state.orders.find(order => order.id === id);
   if (!order) return;
-  const details = order.receipt || customerFor(order);
-  if (!details) return;
+  try {
+    const {receipt} = await api(`/api/orders/${id}/receipt`);
+    const details = receipt || customerFor(order);
+    if (details) showSlip(details, order.customer_id, order);
+  } catch {
+    if (signedIn) notify(tr("Couldn’t open the slip. Try again.", "پرچی نہیں کھلی۔ دوبارہ کوشش کریں۔"));
+  }
+}
 
+function showSlip(details, customerId, order = null) {
   const money = amount => amount == null ? "—" : `Rs. ${new Intl.NumberFormat("en-PK").format(amount)}`;
-  const balance = details.price == null ? null : details.price - (details.advance ?? 0);
-  const phone = details.phone.startsWith("+92") ? "0" + details.phone.slice(3) : details.phone;
-  const orderNumber = "JT-" + String(order.id).padStart(3, "0");
+  const phone = localPhone(details.phone);
+  const orderNumber = order && "JT-" + String(order.id).padStart(3, "0");
   const pair = (label, value) => `<div class="slip-pair"><span>${label}</span><bdi>${safe(value || "—")}</bdi></div>`;
   const header = title => `<header class="slip-header"><strong lang="en" dir="ltr">JALAL TAILORS</strong><h2>${title}</h2></header>`;
-  const measurements = measureFields.map(([key, , ur, options]) => {
+  const measurements = ([, , fields]) => fields.map(([key, , ur, options]) => {
     const value = details.measurements[key];
     const choice = Array.isArray(options) ? options.find(([option]) => option === value) : null;
     return pair(ur, choice?.[2] ?? value);
-  });
+  }).join("");
+  const legacyPayment = order && details.advance != null
+    ? pair("ایڈوانس", money(details.advance)) + pair("باقی رقم", money(details.price == null ? null : details.price - details.advance))
+    : "";
+  const legacyStitching = order
+    ? [
+        ["cuffStyle", "kafType", "کف کی قسم"],
+        ["buttonType", "buttonColor", "بٹن / کاج کا رنگ"],
+      ].filter(([key, oldKey]) => !details.measurements[key] && details.measurements[oldKey])
+        .map(([, oldKey, label]) => {
+          const value = details.measurements[oldKey];
+          const cuffLabel = oldKey === "kafType" ? {pleated: "پلیٹ والا", plain: "بغیر پلیٹ"}[value] : null;
+          return pair(label, cuffLabel ?? value);
+        }).join("")
+    : "";
 
   receiptDialog.innerHTML = `
     <div class="receipt-actions">
@@ -369,27 +412,31 @@ function showReceipt(order) {
       <button class="button primary" id="print-slip">${icon("print")} ${tr("Print slip", "پرچی پرنٹ کریں")}</button>
     </div>
     <article class="slip" lang="ur" dir="rtl">
-      <section>
+      ${order ? `<section>
         ${header("کسٹمر رسید")}
         <div class="slip-name"><div>نام</div><strong><bdi>${safe(details.name)}</bdi></strong></div>
         <div class="slip-grid">
           ${pair("موبائل نمبر", phone)}${pair("آرڈر تاریخ", order.created_at)}
           ${pair("واپسی تاریخ", order.due)}${pair("قیمت", money(details.price))}
-          ${pair("ایڈوانس", money(details.advance))}${pair("باقی رقم", money(balance))}
+          ${legacyPayment}
         </div>
         <p class="slip-thanks">شکریہ! دوبارہ تشریف لائیے۔</p>
       </section>
-      <div class="slip-cut">✂ یہاں سے کاٹیں ✂</div>
+      <div class="slip-cut">✂ یہاں سے کاٹیں ✂</div>` : ""}
       <section>
         ${header("سلائی کا ناپ")}
         <div class="slip-grid slip-order">
-          ${pair("نام", details.name)}${pair("آرڈر نمبر", orderNumber)}${pair("موبائل نمبر", phone)}
+          ${pair("نام", details.name)}${pair("موبائل نمبر", phone)}
+          ${pair("ناپ نمبر", serial(customerId))}${order ? pair("آرڈر نمبر", orderNumber) : ""}
         </div>
-        <div class="slip-grid slip-measurements">${measurements.join("")}</div>
+        <div class="slip-grid slip-measurements">
+          <div>${measurements(measureGroups[0])}</div>
+          <div>${measurements(measureGroups[1])}${legacyStitching}</div>
+        </div>
         ${details.notes ? `<div class="slip-notes">${pair("مزید تفصیل", details.notes)}</div>` : ""}
       </section>
     </article>`;
-  receiptDialog.showModal();
+  if (!receiptDialog.open) receiptDialog.showModal();
 }
 
 receiptDialog.addEventListener("click", event => {
@@ -422,7 +469,7 @@ app.addEventListener("click", async event => {
     if (signedIn && page === "form") {
       const form = document.querySelector("#measurement-form");
       const current = Object.fromEntries(new FormData(form));
-      for (const key of ["due", "price", "advance"]) current[key] = form.elements[key].value;
+      for (const key of ["due", "price"]) current[key] = form.elements[key].value;
       render();
       const fields = document.querySelector("form").elements;
       for (const [key, value] of Object.entries(current)) {
@@ -456,7 +503,11 @@ app.addEventListener("click", async event => {
   }
   const customerId = Number(button.dataset.edit || button.dataset.order);
   if (customerId) edit(state.customers.find(customer => customer.id === customerId), Boolean(button.dataset.order));
-  if (button.dataset.receipt) showReceipt(state.orders.find(order => order.id === Number(button.dataset.receipt)));
+  if (button.dataset.printCustomer) {
+    const customer = state.customers.find(customer => customer.id === Number(button.dataset.printCustomer));
+    if (customer) showSlip(customer, customer.id);
+  }
+  if (button.dataset.receipt) await openOrderSlip(Number(button.dataset.receipt));
   if (button.dataset.ready) {
     button.disabled = true;
     try {
@@ -491,13 +542,15 @@ async function submitLogin(event) {
   const submit = event.submitter;
   submit.disabled = true;
   try {
-    await api("/api/login", {password: form.elements.password.value});
+    await api("/api/login", {
+      username: form.elements.username.value, password: form.elements.password.value,
+    });
     await load();
     if (!signedIn) notify(tr("Couldn’t load your account. Try again.", "اکاؤنٹ نہیں کھلا۔ دوبارہ کوشش کریں۔"));
   } catch (err) {
     const message = form.querySelector("#login-error");
     message.textContent = {
-      "401": tr("Incorrect password.", "پاس ورڈ درست نہیں ہے۔"),
+      "401": tr("Incorrect username or password.", "یوزر نیم یا پاس ورڈ درست نہیں ہے۔"),
       "429": tr("Try again in 30 seconds.", "۳۰ سیکنڈ بعد دوبارہ کوشش کریں۔"),
     }[err.message] || tr("Couldn’t log in. Try again.", "لاگ اِن نہیں ہوا۔ دوبارہ کوشش کریں۔");
     message.hidden = false;
@@ -516,28 +569,31 @@ app.addEventListener("submit", async event => {
   const input = {
     id: editing?.id, name: values.get("name"), phone: values.get("phone"),
     notes: values.get("notes"), due: values.get("due"), newOrder: values.has("newOrder"),
-    price: values.get("price"), advance: values.get("advance"),
+    price: values.get("price"),
     measurements: Object.fromEntries(measureFields.map(([key]) => [key, values.get(key)])),
   };
   const submit = event.submitter;
-  submit.disabled = true;
+  const buttons = event.target.querySelectorAll("[type=submit]");
+  buttons.forEach(button => { button.disabled = true; });
   try {
-    const {orderId} = await api("/api/customers", input);
+    const {id, orderId} = await api("/api/customers", input);
     await refresh();
     if (!signedIn) return;
     go(input.newOrder ? "orders" : "customers");
     notify(tr("Measurements saved", "ناپ محفوظ ہوگئے"));
-    if (orderId) showReceipt(state.orders.find(order => order.id === orderId));
+    if (orderId) await openOrderSlip(orderId);
+    else if (submit.value === "print") {
+      const customer = state.customers.find(customer => customer.id === id);
+      if (customer) showSlip(customer, id);
+    }
   } catch (err) {
     const formError = document.querySelector("#form-error");
     if (!formError || !event.target.isConnected) return;
-    formError.textContent = err.code === "advance"
-      ? tr("Enter a price at least as large as the advance.", "قیمت ایڈوانس سے کم نہیں ہو سکتی۔")
-      : err.message === "400"
-        ? tr("Check the name, mobile number, dates, and amounts.", "نام، موبائل نمبر، تاریخ اور رقم چیک کریں۔")
+    formError.textContent = err.message === "400"
+      ? tr("Check the name, mobile number, date, and price.", "نام، موبائل نمبر، تاریخ اور قیمت چیک کریں۔")
       : tr("Couldn’t save. Check your connection and try again.", "ناپ محفوظ نہیں ہوئے۔ دوبارہ کوشش کریں۔");
     formError.hidden = false;
-    submit.disabled = false;
+    buttons.forEach(button => { button.disabled = false; });
   }
 });
 

@@ -1,3 +1,4 @@
+import argparse
 import base64
 import getpass
 import hashlib
@@ -10,7 +11,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +23,7 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("TAILOR_DB", ROOT / "data" / "tailor.sqlite3"))
+SHOP_USERNAME = "jalal"
 SESSION_AGE = 12 * 60 * 60
 SESSION_COOKIE = "jalal_session"
 SESSIONS = {}
@@ -38,7 +40,7 @@ FIELDS = {
     "shalwarLambai", "pancha", "chorhai", "collarPattaType",
     "collarPattaSize", "kafType", "kafSize", "pattiKaj", "pattiSize",
     "pocketType", "pocketSize", "frontPocket", "frontPocketSize",
-    "shirtWidth", "sidePockets", "hemShape", "buttonColor",
+    "shirtWidth", "sidePockets", "hemShape", "buttonColor", "cuffStyle", "buttonType",
 }
 ASSETS = {
     "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -53,12 +55,14 @@ def connect():
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA synchronous = FULL")
     return conn
 
 
 def initialize():
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(connect()) as conn, conn:
+        conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS shop_login (
                 id INTEGER PRIMARY KEY CHECK (id = 1), salt BLOB NOT NULL, digest BLOB NOT NULL
@@ -77,6 +81,27 @@ def initialize():
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}
         if "receipt" not in columns:
             conn.execute("ALTER TABLE orders ADD COLUMN receipt TEXT")
+
+
+def backup_database(destination):
+    if not DB.is_file():
+        raise SystemExit(f"No database found at {DB}. Start Jalal Tailors first.")
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        with destination.open("xb"):
+            pass
+    except FileExistsError:
+        raise SystemExit(f"Backup already exists: {destination}") from None
+
+    try:
+        with closing(connect()) as live, closing(sqlite3.connect(destination)) as backup:
+            live.backup(backup)
+            if backup.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("Backup integrity check failed.")
+    except (OSError, sqlite3.Error):
+        destination.unlink(missing_ok=True)
+        raise
+    print(f"Backup saved to {destination}")
 
 
 def hash_password(password, salt):
@@ -164,8 +189,9 @@ class Handler(BaseHTTPRequestHandler):
         return f"{SESSION_COOKIE}={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
 
     def login(self, data):
+        username = data.get("username")
         password = data.get("password")
-        if not isinstance(password, str) or len(password) > 256:
+        if not isinstance(username, str) or len(username) > 64 or not isinstance(password, str) or len(password) > 256:
             self.api(400, {"error": "invalid"})
             return
         with LOGIN_LOCK:
@@ -173,9 +199,11 @@ class Handler(BaseHTTPRequestHandler):
             FAILED_LOGINS[:] = [attempt for attempt in FAILED_LOGINS if now - attempt < 30]
             if len(FAILED_LOGINS) >= 5:
                 status, result, cookie = 429, {"error": "try_later"}, None
-            elif not hmac.compare_digest(hash_password(password, PASSWORD_SALT), PASSWORD_HASH):
+            elif username.strip().casefold() != SHOP_USERNAME or not hmac.compare_digest(
+                hash_password(password, PASSWORD_SALT), PASSWORD_HASH
+            ):
                 FAILED_LOGINS.append(now)
-                status, result, cookie = 401, {"error": "invalid_password"}, None
+                status, result, cookie = 401, {"error": "invalid_credentials"}, None
             else:
                 FAILED_LOGINS.clear()
                 for token, expires in list(SESSIONS.items()):
@@ -203,19 +231,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/api/state":
+        if path.startswith("/api/"):
             if not self.authorized():
                 self.api(401, {"error": "login_required"})
                 return
-            with closing(connect()) as conn:
-                customers = [dict(row) for row in conn.execute("SELECT * FROM customers ORDER BY id DESC")]
-                for customer in customers:
-                    customer["measurements"] = json.loads(customer["measurements"])
-                orders = [dict(row) for row in conn.execute("SELECT * FROM orders ORDER BY id DESC")]
-                for order in orders:
-                    if order["receipt"] is not None:
-                        order["receipt"] = json.loads(order["receipt"])
-            self.api(200, {"customers": customers, "orders": orders, "autoSms": all(TWILIO)})
+            self.get_api(path)
             return
         if path in ASSETS:
             file, mime = ASSETS[path]
@@ -224,6 +244,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, asset.read_bytes(), mime + ("; charset=utf-8" if mime.startswith("text/") else ""))
                 return
         self.send_error(HTTPStatus.NOT_FOUND)
+
+    def get_api(self, path):
+        if path == "/api/state":
+            with closing(connect()) as conn:
+                customers = [dict(row) for row in conn.execute("SELECT * FROM customers ORDER BY id DESC")]
+                for customer in customers:
+                    customer["measurements"] = json.loads(customer["measurements"])
+                orders = [dict(row) for row in conn.execute("""
+                    SELECT id, customer_id, created_at, due, status, sms, recipient, message
+                    FROM orders ORDER BY id DESC
+                """)]
+            self.api(200, {"customers": customers, "orders": orders, "autoSms": all(TWILIO)})
+            return
+        match = re.fullmatch(r"/api/orders/([0-9]{1,18})/receipt", path)
+        if match:
+            with closing(connect()) as conn:
+                row = conn.execute("SELECT receipt FROM orders WHERE id=?", (int(match[1]),)).fetchone()
+            if row:
+                self.api(200, {"receipt": json.loads(row["receipt"]) if row["receipt"] else None})
+                return
+        self.api(404, {"error": "missing"})
 
     def do_POST(self):
         if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -262,9 +303,6 @@ class Handler(BaseHTTPRequestHandler):
             new_order = data.get("newOrder") is True
             due = date.fromisoformat(data["due"]).isoformat() if new_order and data.get("due") else None
             price = order_amount(data.get("price")) if new_order else None
-            advance = order_amount(data.get("advance")) if new_order else None
-            if (advance or 0) > (price or 0):
-                return 400, {"error": "advance"}
             order_id = None
             with closing(connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -291,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
                 if new_order:
                     receipt = json.dumps({
                         "name": name, "phone": phone, "measurements": measurements, "notes": notes,
-                        "price": price, "advance": (advance or 0) if price is not None else advance,
+                        "price": price,
                     }, ensure_ascii=False)
                     order_id = conn.execute(
                         "INSERT INTO orders (customer_id, created_at, due, receipt) VALUES (?, ?, ?, ?)",
@@ -330,6 +368,14 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     os.umask(0o077)
+    parser = argparse.ArgumentParser(description="Run the Jalal Tailors website or back up its database.")
+    default_backup = DB.parent / "backups" / f"tailor-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
+    parser.add_argument("--backup", nargs="?", const=default_backup, type=Path, metavar="FILE",
+                        help="Make a consistent backup, optionally at a specified file path.")
+    args = parser.parse_args()
+    if args.backup is not None:
+        backup_database(args.backup)
+        raise SystemExit(0)
     host = os.environ.get("TAILOR_HOST", "127.0.0.1")
     SECURE_COOKIE = host not in {"127.0.0.1", "localhost"}
     initialize()

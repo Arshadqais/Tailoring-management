@@ -206,7 +206,7 @@ blockquote { margin: 15px 0; padding: 12px; border-radius: 8px; background: #eef
   .account-actions .language { min-width: 52px; }
 }
 
-.order-details { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 0; border: 0; min-width: 0; }
+.order-details { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; padding: 0; border: 0; min-width: 0; }
 .receipt-dialog { width: min(820px, calc(100% - 24px)); max-height: 94dvh; padding: 0; background: #fff; }
 .receipt-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); background: var(--cream); }
 .slip { padding: clamp(10px, 3vw, 26px); color: #111; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
@@ -221,8 +221,8 @@ blockquote { margin: 15px 0; padding: 12px; border-radius: 8px; background: #eef
 .slip-pair bdi { min-width: 0; }
 .slip-thanks { text-align: center; margin: 8px 0; color: inherit; }
 .slip-cut { text-align: center; border-block: 1px dashed; padding: 2px; margin-bottom: 10px; }
-.slip-order { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 9px; }
-.slip-measurements { grid-auto-flow: column; grid-template-rows: repeat(6, auto); }
+.slip-order { margin-bottom: 9px; }
+.slip-measurements > div + div { border-inline-start: 1px solid #aaa; }
 .slip-measurements .slip-pair bdi { font-weight: 700; border-bottom: 1px solid; min-width: 32px; text-align: center; }
 .slip-notes { grid-template-columns: 1fr; margin-top: 9px; }
 @media (max-width: 550px) {
@@ -236,7 +236,24 @@ blockquote { margin: 15px 0; padding: 12px; border-radius: 8px; background: #eef
   .receipt-dialog[open] { position: static; width: auto; max-width: none; height: auto; max-height: none; overflow: visible; margin: 0; border: 0; }
   .receipt-dialog::backdrop, .receipt-actions { display: none; }
   .slip { padding: 0; }
-  .slip-order { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .slip-order { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .slip section, .slip-cut { break-inside: avoid; }
   .slip-pair { box-shadow: none; border-bottom: 1px solid #aaa; }
+}
+
+.form-serial { margin-bottom: 12px; color: var(--green); font-weight: 700; }
+.cuff-fields { display: grid; align-content: start; gap: 9px; }
+.record-actions, .save-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.save-actions .save { flex: 1 1 auto; width: auto; }
+@media (min-width: 1050px) {
+  .form-page { max-width: 1150px; }
+  .measure-sections { display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr); gap: 14px; }
+  .measure-sections .measurements { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .login-card { width: min(100%, 760px); display: grid; grid-template-columns: .9fr 1fr; }
+  .login-cover { min-height: 400px; background-position: 65% center; }
+  .login-body { display: grid; align-content: center; padding: 34px; }
+}
+@media (max-width: 680px) {
+  .record-actions { width: 100%; }
+  .record-actions .button { margin-inline-start: 0; }
 }
