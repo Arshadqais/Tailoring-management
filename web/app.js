@@ -44,6 +44,7 @@ let filter = "all";
 let search = "";
 let error = false;
 let loading = true;
+let signedIn = null;
 let toastTimer;
 const tr = (en, ur) => lang === "ur" ? ur : en;
 const safe = value => String(value ?? "").replace(/[&<>"']/g, char => (
@@ -59,6 +60,16 @@ async function api(path, data) {
   const response = await fetch(path, data === undefined ? {} : {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
   });
+  if (response.status === 401 && path !== "/api/login") {
+    signedIn = false;
+    state = {customers: [], orders: [], autoSms: false};
+    editing = null;
+    page = "home";
+    if (dialog.open) dialog.close();
+    dialog.replaceChildren();
+    toast.hidden = true;
+    render();
+  }
   if (!response.ok) throw new Error(String(response.status));
   return response.json();
 }
@@ -66,8 +77,10 @@ async function api(path, data) {
 async function refresh() {
   try {
     state = await api("/api/state");
+    signedIn = true;
     error = false;
   } catch {
+    signedIn ??= false;
     error = true;
   }
   loading = false;
@@ -102,21 +115,52 @@ function navigation() {
     </button>`).join("");
 }
 
+function languageButton() {
+  return `<button class="language" id="language" lang="${tr("ur", "en")}">${tr("اردو", "English")}</button>`;
+}
+
+function loginScreen() {
+  return `<main class="login-page" aria-labelledby="login-title">
+    <section class="login-card">
+      <div class="login-cover"><span class="brand-icon">${icon("scissors")}</span>${languageButton()}</div>
+      <div class="login-body">
+        <h1 id="login-title" lang="en" dir="ltr">Jalal Tailors</h1>
+        <form id="login-form">
+          <label>${tr("Password", "پاس ورڈ")}
+            <input type="password" name="password" autocomplete="current-password" required maxlength="256" dir="ltr">
+          </label>
+          <p id="login-error" role="alert" hidden></p>
+          <button type="submit" class="button primary">${tr("Log in", "لاگ اِن")}</button>
+        </form>
+      </div>
+    </section>
+  </main>`;
+}
+
 function render() {
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === "ur" ? "rtl" : "ltr";
+  if (!signedIn) {
+    app.innerHTML = signedIn === null
+      ? `<main class="login-page" role="status">${tr("Loading…", "کھل رہا ہے…")}</main>`
+      : loginScreen();
+    return;
+  }
   app.innerHTML = `
     <aside class="sidebar">
       <button class="brand" data-page="home"><span class="brand-icon">${icon("scissors")}</span>
-        <span><strong>Darzi Desk</strong><small>${tr("TAILOR SHOP", "درزی کی دکان")}</small></span>
+        <strong lang="en" dir="ltr">Jalal Tailors</strong>
       </button>
       <nav aria-label="${tr("Main navigation", "مینو")}">${navigation()}</nav>
     </aside>
     <div class="workspace">
       <header class="topbar">
-        <button class="brand mobile-brand" data-page="home"><span class="brand-icon">${icon("scissors")}</span><strong>Darzi Desk</strong></button>
-        <span class="breadcrumb">${tr("Tailor shop", "درزی کی دکان")} <span>/</span> <strong>${pageTitle()}</strong></span>
-        <button class="language" id="language" lang="${tr("ur", "en")}">${tr("اردو", "English")}</button>
+        <button class="brand mobile-brand" data-page="home"><span class="brand-icon">${icon("scissors")}</span><strong lang="en" dir="ltr">Jalal Tailors</strong></button>
+        <span class="breadcrumb"><strong>${pageTitle()}</strong></span>
+        <div class="account-actions">
+          ${languageButton()}
+          <button class="language logout" id="logout">${tr("Log out", "لاگ آؤٹ")}</button>
+        </div>
       </header>
       <main>${page === "home" ? home() : page === "form" ? form() : listing()}</main>
     </div>
@@ -133,7 +177,7 @@ function home() {
   return `
     <section class="hero">
       <div class="hero-copy">
-        <h1>${tr("Your tailor shop", "آپ کی درزی کی دکان")}</h1>
+        <h1><bdi lang="en">Jalal Tailors</bdi></h1>
         <p>${tr("Save measurements, track orders, and let customers know when their clothes are ready.", "ناپ محفوظ کریں، آرڈر دیکھیں اور کپڑے تیار ہوں تو گاہک کو بتائیں۔")}</p>
         <button class="button hero-button" data-new>${icon("plus")} ${tr("New measurement", "نیا ناپ")}</button>
       </div>
@@ -264,7 +308,7 @@ function form() {
 
 async function load() {
   await refresh();
-  if (page !== "form") render();
+  if (!signedIn || page !== "form") render();
 }
 
 function showSms(result) {
@@ -289,7 +333,7 @@ app.addEventListener("click", async event => {
   if (button.id === "language") {
     lang = tr("ur", "en");
     localStorage.setItem("darzi-language", lang);
-    if (page === "form") {
+    if (signedIn && page === "form") {
       const current = Object.fromEntries(new FormData(document.querySelector("form")));
       const expanded = document.querySelector("details").open;
       render();
@@ -301,6 +345,17 @@ app.addEventListener("click", async event => {
       document.querySelector("[data-due]").hidden = !current.newOrder;
       document.querySelector("details").open = expanded;
     } else render();
+    return;
+  }
+  if (button.id === "logout") {
+    button.disabled = true;
+    try {
+      await api("/api/logout", {});
+      location.reload();
+    } catch {
+      button.disabled = false;
+      notify(tr("Couldn’t log out. Try again.", "لاگ آؤٹ نہیں ہوا۔ دوبارہ کوشش کریں۔"));
+    }
     return;
   }
   if (button.dataset.page) {
@@ -320,8 +375,9 @@ app.addEventListener("click", async event => {
     try {
       const result = await api(`/api/orders/${button.dataset.ready}/ready`, {});
       await load();
-      showSms(result);
+      if (signedIn) showSms(result);
     } catch {
+      if (!signedIn) return;
       button.disabled = false;
       notify(tr("Couldn’t update the order. Try again.", "آرڈر محفوظ نہیں ہوا۔ دوبارہ کوشش کریں۔"));
     }
@@ -336,7 +392,31 @@ app.addEventListener("input", event => {
   if (event.target.name === "newOrder") document.querySelector("[data-due]").hidden = !event.target.checked;
 });
 
+async function submitLogin(event) {
+  event.preventDefault();
+  const form = event.target;
+  const submit = event.submitter;
+  submit.disabled = true;
+  try {
+    await api("/api/login", {password: form.elements.password.value});
+    await load();
+    if (!signedIn) notify(tr("Couldn’t load your account. Try again.", "اکاؤنٹ نہیں کھلا۔ دوبارہ کوشش کریں۔"));
+  } catch (err) {
+    const message = form.querySelector("#login-error");
+    message.textContent = {
+      "401": tr("Incorrect password.", "پاس ورڈ درست نہیں ہے۔"),
+      "429": tr("Try again in 30 seconds.", "۳۰ سیکنڈ بعد دوبارہ کوشش کریں۔"),
+    }[err.message] || tr("Couldn’t log in. Try again.", "لاگ اِن نہیں ہوا۔ دوبارہ کوشش کریں۔");
+    message.hidden = false;
+    submit.disabled = false;
+  }
+}
+
 app.addEventListener("submit", async event => {
+  if (event.target.id === "login-form") {
+    await submitLogin(event);
+    return;
+  }
   if (event.target.id !== "measurement-form") return;
   event.preventDefault();
   const values = new FormData(event.target);
@@ -350,6 +430,7 @@ app.addEventListener("submit", async event => {
   try {
     await api("/api/customers", input);
     await refresh();
+    if (!signedIn) return;
     go(input.newOrder ? "orders" : "customers");
     notify(tr("Measurements saved", "ناپ محفوظ ہوگئے"));
   } catch (err) {

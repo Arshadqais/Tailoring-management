@@ -1,21 +1,35 @@
 import base64
+import getpass
+import hashlib
 import hmac
 import json
 import os
 import re
+import secrets
 import sqlite3
+import sys
+import time
 from contextlib import closing
 from datetime import date
 from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("TAILOR_DB", ROOT / "data" / "tailor.sqlite3"))
-PIN = os.environ.get("TAILOR_PASSWORD", "")
+SESSION_AGE = 12 * 60 * 60
+SESSION_COOKIE = "jalal_session"
+SESSIONS = {}
+LOGIN_LOCK = Lock()
+FAILED_LOGINS = []
+PASSWORD_HASH = b""
+PASSWORD_SALT = b""
+SECURE_COOKIE = False
 TWILIO = tuple(os.environ.get(key, "") for key in (
     "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM"
 ))
@@ -45,6 +59,9 @@ def initialize():
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with closing(connect()) as conn, conn:
         conn.executescript("""
+            CREATE TABLE IF NOT EXISTS shop_login (
+                id INTEGER PRIMARY KEY CHECK (id = 1), salt BLOB NOT NULL, digest BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS customers (
                 id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL,
                 measurements TEXT NOT NULL, notes TEXT NOT NULL
@@ -55,6 +72,31 @@ def initialize():
                 sms TEXT NOT NULL DEFAULT 'none', recipient TEXT, message TEXT
             );
         """)
+
+
+def hash_password(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+
+
+def configure_password():
+    global PASSWORD_SALT, PASSWORD_HASH
+    password = os.environ.get("TAILOR_PASSWORD")
+    with closing(connect()) as conn, conn:
+        saved = conn.execute("SELECT salt, digest FROM shop_login WHERE id = 1").fetchone()
+        if password is None and saved:
+            PASSWORD_SALT, PASSWORD_HASH = saved
+            return
+        if password is None:
+            if not sys.stdin.isatty():
+                raise SystemExit("Set TAILOR_PASSWORD or start Jalal Tailors in an interactive terminal.")
+            password = getpass.getpass("Choose a Jalal Tailors password (8 characters minimum): ")
+            if password != getpass.getpass("Confirm password: "):
+                raise SystemExit("Passwords did not match. Start the app again to retry.")
+        if not 8 <= len(password) <= 256 or not password.strip():
+            raise SystemExit("Choose a password between 8 and 256 characters.")
+        PASSWORD_SALT = secrets.token_bytes(16)
+        PASSWORD_HASH = hash_password(password, PASSWORD_SALT)
+        conn.execute("INSERT OR REPLACE INTO shop_login VALUES (1, ?, ?)", (PASSWORD_SALT, PASSWORD_HASH))
 
 
 def customer_data(data):
@@ -90,35 +132,65 @@ def sms_request(phone, message):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def authorized(self):
-        if not PIN:
-            return True
-        expected = "Basic " + base64.b64encode(f"tailor:{PIN}".encode()).decode()
-        if hmac.compare_digest(self.headers.get("Authorization", "").encode(), expected.encode()):
-            return True
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="Darzi Desk"')
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        return False
+    def session_token(self):
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        except CookieError:
+            return ""
+        return cookie[SESSION_COOKIE].value if SESSION_COOKIE in cookie else ""
 
-    def reply(self, status, body, content_type):
+    def authorized(self):
+        with LOGIN_LOCK:
+            return SESSIONS.get(self.session_token(), 0) > time.monotonic()
+
+    def session_cookie(self, token, age):
+        secure = "; Secure" if SECURE_COOKIE else ""
+        return f"{SESSION_COOKIE}={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
+
+    def login(self, data):
+        password = data.get("password")
+        if not isinstance(password, str) or len(password) > 256:
+            self.api(400, {"error": "invalid"})
+            return
+        with LOGIN_LOCK:
+            now = time.monotonic()
+            FAILED_LOGINS[:] = [attempt for attempt in FAILED_LOGINS if now - attempt < 30]
+            if len(FAILED_LOGINS) >= 5:
+                status, result, cookie = 429, {"error": "try_later"}, None
+            elif not hmac.compare_digest(hash_password(password, PASSWORD_SALT), PASSWORD_HASH):
+                FAILED_LOGINS.append(now)
+                status, result, cookie = 401, {"error": "invalid_password"}, None
+            else:
+                FAILED_LOGINS.clear()
+                for token, expires in list(SESSIONS.items()):
+                    if expires <= now:
+                        SESSIONS.pop(token)
+                SESSIONS.pop(self.session_token(), None)
+                token = secrets.token_urlsafe(32)
+                SESSIONS[token] = now + SESSION_AGE
+                status, result, cookie = 200, {"ok": True}, self.session_cookie(token, SESSION_AGE)
+        self.api(status, result, cookie)
+
+    def reply(self, status, body, content_type, cookie=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
-    def api(self, status, data):
-        self.reply(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+    def api(self, status, data, cookie=None):
+        self.reply(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8", cookie)
 
     def do_GET(self):
-        if not self.authorized():
-            return
         path = urlsplit(self.path).path
         if path == "/api/state":
+            if not self.authorized():
+                self.api(401, {"error": "login_required"})
+                return
             with closing(connect()) as conn:
                 customers = [dict(row) for row in conn.execute("SELECT * FROM customers ORDER BY id DESC")]
                 for customer in customers:
@@ -135,8 +207,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(HTTPStatus.NOT_FOUND)
 
     def do_POST(self):
-        if not self.authorized():
-            return
         if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site":
             self.api(415, {"error": "request"})
             return
@@ -147,7 +217,19 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError("request")
-            status, result = self.mutate(urlsplit(self.path).path, data)
+            path = urlsplit(self.path).path
+            if path == "/api/login":
+                self.login(data)
+                return
+            if path == "/api/logout":
+                with LOGIN_LOCK:
+                    SESSIONS.pop(self.session_token(), None)
+                self.api(200, {"ok": True}, self.session_cookie("", 0))
+                return
+            if not self.authorized():
+                self.api(401, {"error": "login_required"})
+                return
+            status, result = self.mutate(path, data)
             self.api(status, result)
         except (ValueError, TypeError, OverflowError):
             self.api(400, {"error": "invalid"})
@@ -211,9 +293,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     os.umask(0o077)
     host = os.environ.get("TAILOR_HOST", "127.0.0.1")
-    if host not in {"127.0.0.1", "::1", "localhost"} and not PIN:
-        raise SystemExit("Set TAILOR_PASSWORD before binding to a public interface.")
+    SECURE_COOKIE = host not in {"127.0.0.1", "localhost"}
     initialize()
+    configure_password()
     with ThreadingHTTPServer((host, int(os.environ.get("PORT", "3000"))), Handler) as server:
-        print(f"Darzi Desk listening on {server.server_address}", flush=True)
+        print(f"Jalal Tailors listening on {server.server_address}", flush=True)
         server.serve_forever()

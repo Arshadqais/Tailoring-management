@@ -1,4 +1,4 @@
-# Darzi Desk
+# Jalal Tailors
 
 A small, installable web app for a tailor shop. It opens in Urdu, with an English switch. Save a customer's phone number and Kameez/Shalwar measurements, reuse the latest saved measurements for repeat orders, and mark clothes ready for pickup.
 
@@ -10,11 +10,11 @@ The app uses Python 3.10+ and SQLite from the Python standard library.
 python3 server.py
 ```
 
-The development server listens at `127.0.0.1:3000` by default. It requires no external account in phone SMS mode.
+The development server listens at `127.0.0.1:3000` by default. On first launch, choose and confirm a shop password in the terminal. Open the app in your browser and log in with that password. The password hash is saved in SQLite, so later launches reuse the same password.
 
 ## Use on a phone
 
-Host the app on a private HTTPS deployment with a persistent volume. Configure the host to run `python3 server.py`, set `TAILOR_HOST=0.0.0.0` and a strong `TAILOR_PASSWORD` in its secret settings, and set `TAILOR_DB` to a database path on the persistent volume. Use the username `tailor`. Terminate HTTPS at the hosting proxy. The development server is meant to sit behind that proxy. Restrict access to the shop's users.
+Host the app on a private HTTPS deployment with a persistent volume. Configure the host to run `python3 server.py`, set `TAILOR_HOST=0.0.0.0` and a strong `TAILOR_PASSWORD` in its secret settings, and set `TAILOR_DB` to a database path on the persistent volume. Terminate HTTPS at the hosting proxy. The development server is meant to sit behind that proxy. Restrict access to the shop's users. To reset the password, stop the server, start it once with a new `TAILOR_PASSWORD` value (8–256 characters), then remove the variable for subsequent starts. Restarting signs out active sessions.
 
 Open the HTTPS address on the phone and choose **Add to Home Screen** or **Install app** in the browser menu. Internet access to the server is required for saving and retrieving measurements.
 
