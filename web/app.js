@@ -31,6 +31,7 @@ const measureGroups = [
     ["collarPattaType", "Collar / band", "کالر / بین", [
       ["collar", "Collar", "کالر"], ["band", "Band", "بین"],
     ]],
+    ["collarPattaSize", "Collar / band size", "کالر / بین کا سائز"],
     ["cuffStyle", "Cuff / plain sleeve", "کف / آستین سادہ", [
       ["cuff", "Cuff", "کف ہے"], ["plainSleeve", "Plain sleeve", "آستین سادہ ہے"],
     ]],
@@ -60,7 +61,7 @@ let page = "home";
 let editing = null;
 let orderDefault = false;
 let filter = "all";
-let search = "";
+const search = {name: "", number: ""};
 let error = false;
 let loading = true;
 let signedIn = null;
@@ -73,9 +74,8 @@ const dateText = value => value
   ? new Intl.DateTimeFormat(tr("en-PK", "ur-PK"), {day: "numeric", month: "short", timeZone: "UTC"}).format(new Date(value))
   : "";
 const customerFor = order => state.customers.find(customer => customer.id === order.customer_id);
-const serial = id => "N-" + String(id).padStart(3, "0");
+const serial = id => String(id).padStart(3, "0");
 const localPhone = phone => phone.startsWith("+92") ? "0" + phone.slice(3) : phone;
-const searchHint = () => tr("Search by name, mobile, or measurement number", "نام، موبائل نمبر یا ناپ نمبر تلاش کریں");
 const smsLink = (phone, message) => `sms:${phone}${/iPhone|iPad|iPod/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(message)}`;
 
 async function api(path, data) {
@@ -121,7 +121,8 @@ function notify(message) {
 
 function go(next) {
   page = next;
-  search = "";
+  search.name = "";
+  search.number = "";
   if (next !== "orders") filter = "all";
   render();
   window.scrollTo({top: 0, behavior: "instant"});
@@ -283,19 +284,20 @@ function customerRow(customer) {
 
 function results() {
   if (error || loading) return empty(page);
-  const term = search.trim().toLocaleLowerCase().replace(/\s+/g, " ");
-  const digits = term.replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) % 16));
-  const number = /^[+\d ()-]+$/.test(digits) ? digits.replace(/\D/g, "") : "";
-  const matches = customer => customer && (
-    customer.name.toLocaleLowerCase().replace(/\s+/g, " ").includes(term) ||
-    serial(customer.id).toLowerCase().includes(digits) ||
-    (number && (customer.phone.slice(1).includes(number) || localPhone(customer.phone).includes(number)))
-  );
+  const name = search.name.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+  const number = search.number.trim().toLowerCase().replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) % 16));
+  const mobileDigits = /^[+\d ()-]+$/.test(number) ? number.replace(/\D/g, "") : "";
+  const serialDigits = /^(?:n-)?\d+$/.test(number) ? number.replace(/^n-/, "").replace(/^0+(?=\d)/, "") : "";
+  const matches = customer => customer &&
+    customer.name.toLocaleLowerCase().replace(/\s+/g, " ").includes(name) &&
+    (!number || String(customer.id) === serialDigits || (mobileDigits && (
+      customer.phone.slice(1).includes(mobileDigits) || localPhone(customer.phone).includes(mobileDigits)
+    )));
   const rows = page === "customers"
     ? state.customers.filter(matches).map(customerRow)
     : state.orders.filter(order => (filter === "all" || order.status === filter) && matches(customerFor(order))).map(orderRow);
   if (rows.length) return rows.join("");
-  return search || filter !== "all" ? `<div class="empty"><h3>${tr("No matching records", "کوئی ریکارڈ نہیں ملا")}</h3></div>` : empty(page);
+  return search.name.trim() || search.number.trim() || filter !== "all" ? `<div class="empty"><h3>${tr("No matching records", "کوئی ریکارڈ نہیں ملا")}</h3></div>` : empty(page);
 }
 
 function listing() {
@@ -305,7 +307,14 @@ function listing() {
       : tr("Manage stitching and notify customers when clothes are ready.", "سلائی کے آرڈر دیکھیں اور کپڑے تیار ہوں تو بتائیں۔")}</p></div>
       <button class="button primary" data-new>${icon("plus")} ${tr("New measurement", "نیا ناپ")}</button>
     </div>
-    <label class="search">${icon("search")}<input id="search" type="search" aria-label="${searchHint()}" placeholder="${searchHint()}" value="${safe(search)}"></label>
+    <div class="search-fields">
+      <label class="search">${icon("search")}
+        <input type="search" data-search="name" aria-label="${tr("Search by name", "نام سے تلاش کریں")}" placeholder="${tr("Search by name", "نام سے تلاش کریں")}" value="${safe(search.name)}">
+      </label>
+      <label class="search">${icon("search")}
+        <input type="search" data-search="number" aria-label="${tr("Search by mobile or serial number", "موبائل یا سیریل نمبر سے تلاش کریں")}" placeholder="${tr("Mobile or serial number", "موبائل یا سیریل نمبر")}" value="${safe(search.number)}">
+      </label>
+    </div>
     ${page === "orders" ? `<div class="filters">${[
       ["all", "All", "تمام"], ["pending", "In progress", "زیرِ کام"], ["ready", "Ready", "تیار"],
     ].map(([value, en, ur]) => `<button data-status="${value}" class="${filter === value ? "selected" : ""}" aria-pressed="${filter === value}">${tr(en, ur)}</button>`).join("")}</div>` : ""}
@@ -337,8 +346,11 @@ function form() {
     </select></label>`;
   };
   const group = ([en, ur, fields]) => {
-    const inputs = fields.map(field);
-    if (fields[1]?.[0] === "cuffStyle") inputs.splice(1, 2, `<div class="cuff-fields">${inputs[1]}${inputs[2]}</div>`);
+    const pairedSizes = {collarPattaType: "collarPattaSize", cuffStyle: "kafSize"};
+    const inputs = fields.filter(([key]) => !Object.values(pairedSizes).includes(key)).map(spec => {
+      const size = fields.find(([key]) => key === pairedSizes[spec[0]]);
+      return size ? `<div class="measurement-pair">${field(spec)}${field(size)}</div>` : field(spec);
+    });
     return `<section class="form-card"><h2>${icon("ruler")} ${tr(en, ur)}</h2>
       <div class="form-grid measurements">${inputs.join("")}</div></section>`;
   };
@@ -347,7 +359,7 @@ function form() {
     <h1>${editing ? (orderDefault ? tr("New order", "نیا آرڈر") : tr("Saved measurements", "محفوظ ناپ")) : tr("New measurement", "نیا ناپ")}</h1>
     <form id="measurement-form">
       <section class="form-card"><h2>${icon("users")} ${tr("Customer details", "گاہک کی تفصیل")}</h2>
-        ${editing ? `<p class="form-serial">${tr("Measurement no.", "ناپ نمبر")} <bdi>${serial(editing.id)}</bdi></p>` : ""}
+        ${editing ? `<p class="form-serial">${tr("Serial number", "سیریل نمبر")} <bdi>${serial(editing.id)}</bdi></p>` : ""}
         <div class="form-grid">
           <label>${tr("Full name", "پورا نام")}<input name="name" maxlength="100" autocomplete="off" required value="${safe(editing?.name)}"></label>
           <label>${tr("Mobile number", "موبائل نمبر")}<input name="phone" type="tel" dir="ltr" placeholder="03XX XXXXXXX" maxlength="25" autocomplete="off" required value="${safe(editing?.phone)}"></label>
@@ -360,6 +372,7 @@ function form() {
         <label class="checkbox"><input type="checkbox" name="newOrder" ${orderDefault ? "checked" : ""}> ${tr("Add a stitching order", "سلائی کا آرڈر بنائیں")}</label>
         <fieldset class="form-grid order-details" data-order-details ${orderDefault ? "" : "hidden disabled"}>
           <label>${tr("Pickup date", "واپسی تاریخ")}<input name="due" type="date"></label>
+          <label>${tr("Number of suits", "سوٹوں کی تعداد")}<input name="quantity" type="number" inputmode="numeric" min="1" max="999999999" step="1" required value="1"></label>
           <label>${tr("Price (Rs.)", "قیمت (روپے)")}<input name="price" type="number" inputmode="numeric" min="0" max="999999999" step="1"></label>
         </fieldset>
       </section>
@@ -427,6 +440,7 @@ function showSlip(details, customerId, order = null) {
         <div class="slip-grid">
           ${pair("موبائل نمبر", phone)}${pair("آرڈر تاریخ", order.created_at)}
           ${pair("واپسی تاریخ", order.due)}${pair("قیمت", money(details.price))}
+          ${pair("سوٹوں کی تعداد", details.quantity)}${pair("سیریل نمبر", serial(customerId))}
           ${legacyPayment}
         </div>
         <p class="slip-thanks">شکریہ! دوبارہ تشریف لائیے۔</p>
@@ -436,7 +450,8 @@ function showSlip(details, customerId, order = null) {
         ${header("سلائی کا ناپ")}
         <div class="slip-grid slip-order">
           ${pair("نام", details.name)}${pair("موبائل نمبر", phone)}
-          ${pair("ناپ نمبر", serial(customerId))}${order ? pair("آرڈر نمبر", orderNumber) : ""}
+          ${pair("سیریل نمبر", serial(customerId))}
+          ${order ? pair("آرڈر نمبر", orderNumber) + pair("سوٹوں کی تعداد", details.quantity) : ""}
         </div>
         <div class="slip-grid slip-measurements">
           <div>${measurements(measureGroups[0])}</div>
@@ -478,7 +493,7 @@ app.addEventListener("click", async event => {
     if (signedIn && page === "form") {
       const form = document.querySelector("#measurement-form");
       const current = Object.fromEntries(new FormData(form));
-      for (const key of ["due", "price"]) current[key] = form.elements[key].value;
+      for (const key of ["due", "price", "quantity"]) current[key] = form.elements[key].value;
       render();
       const fields = document.querySelector("form").elements;
       for (const [key, value] of Object.entries(current)) {
@@ -538,8 +553,9 @@ function toggleOrderDetails(visible) {
 }
 
 app.addEventListener("input", event => {
-  if (event.target.id === "search") {
-    search = event.target.value;
+  const searchField = event.target.dataset.search;
+  if (searchField) {
+    search[searchField] = event.target.value;
     document.querySelector("#results").innerHTML = results();
   }
   if (event.target.name === "newOrder") toggleOrderDetails(event.target.checked);
@@ -578,7 +594,7 @@ app.addEventListener("submit", async event => {
   const input = {
     id: editing?.id, name: values.get("name"), phone: values.get("phone"),
     notes: values.get("notes"), due: values.get("due"), newOrder: values.has("newOrder"),
-    price: values.get("price"),
+    price: values.get("price"), quantity: values.get("quantity"),
     measurements: Object.fromEntries(measureFields.map(([key]) => [key, values.get(key)])),
   };
   const submit = event.submitter;
@@ -599,7 +615,7 @@ app.addEventListener("submit", async event => {
     const formError = document.querySelector("#form-error");
     if (!formError || !event.target.isConnected) return;
     formError.textContent = err.message === "400"
-      ? tr("Check the name, mobile number, date, and price.", "نام، موبائل نمبر، تاریخ اور قیمت چیک کریں۔")
+      ? tr("Check the name, mobile number, date, quantity, and price.", "نام، موبائل نمبر، تاریخ، سوٹوں کی تعداد اور قیمت چیک کریں۔")
       : tr("Couldn’t save. Check your connection and try again.", "ناپ محفوظ نہیں ہوئے۔ دوبارہ کوشش کریں۔");
     formError.hidden = false;
     buttons.forEach(button => { button.disabled = false; });

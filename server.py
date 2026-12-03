@@ -303,6 +303,9 @@ class Handler(BaseHTTPRequestHandler):
             new_order = data.get("newOrder") is True
             due = date.fromisoformat(data["due"]).isoformat() if new_order and data.get("due") else None
             price = order_amount(data.get("price")) if new_order else None
+            quantity = order_amount(data.get("quantity", 1)) if new_order else None
+            if new_order and not quantity:
+                raise ValueError("quantity")
             order_id = None
             with closing(connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -329,7 +332,7 @@ class Handler(BaseHTTPRequestHandler):
                 if new_order:
                     receipt = json.dumps({
                         "name": name, "phone": phone, "measurements": measurements, "notes": notes,
-                        "price": price,
+                        "price": price, "quantity": quantity,
                     }, ensure_ascii=False)
                     order_id = conn.execute(
                         "INSERT INTO orders (customer_id, created_at, due, receipt) VALUES (?, ?, ?, ?)",

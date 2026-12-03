@@ -14,7 +14,7 @@ Open `http://127.0.0.1:3000` in Chrome or Edge and keep the terminal running. Lo
 
 ## Find, edit, and print measurements
 
-1. Under **گاہک**, search by name, mobile number, or measurement number such as **N-001**. The same customer keeps that number for repeat visits.
+1. Under **گاہک**, use the separate name and number search boxes. The number box accepts a mobile number or a customer serial such as **001**. The same customer keeps that number for repeat visits.
 2. Choose **ناپ بدلیں** to edit saved measurements, or **ناپ پرنٹ کریں** to print them as saved. **محفوظ کریں اور پرنٹ کریں** prints after saving changes.
 3. Choose **نیا آرڈر** on the customer’s record to start a repeat order with the saved measurements filled in. Review or change them, then save. The order keeps its own copy for reprinting later.
 
@@ -30,7 +30,7 @@ Open the HTTPS address on the phone and choose **Add to Home Screen** or **Insta
 
 ## Print an order slip
 
-With **سلائی کا آرڈر بنائیں** selected, enter the pickup date and price if available. Saving opens a slip with the customer receipt above the cut line and the shop’s measurements below it. Choose **پرچی پرنٹ کریں** to print it or save a PDF from your browser. Reopen it later with **پرچی** on the order.
+With **سلائی کا آرڈر بنائیں** selected, enter the number of suits, plus the pickup date and price when available. The quantity appears on both copies of the slip. Orders saved before quantity was introduced show a dash. Saving opens a slip with the customer receipt above the cut line and the shop’s measurements below it. Choose **پرچی پرنٹ کریں** to print it or save a PDF from your browser. Reopen it later with **پرچی** on the order.
 
 New slips keep the customer details and measurements from the time the order was entered. Older orders use the current customer details and show a dash for prices that were never stored. Old measurement fields outside the new form remain in SQLite. Previous receipts with a recorded advance keep their original payment figures.
 
