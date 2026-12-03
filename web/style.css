@@ -10,11 +10,11 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 320px; }
-button, input, textarea { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
 button { color: inherit; cursor: pointer; }
 button:disabled { opacity: .55; cursor: wait; }
-button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid #568b6e; outline-offset: 2px; }
+button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid #568b6e; outline-offset: 2px; }
 svg { width: 21px; height: 21px; flex: none; }
 h1, h2, h3, p { margin: 0; }
 h1, h2 { letter-spacing: -.035em; }
@@ -99,7 +99,7 @@ main { max-width: 1390px; padding: 33px clamp(24px, 4vw, 54px) 47px; margin-inli
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .measurements { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .form-card label { display: grid; gap: 6px; font-size: 14px; font-weight: 700; }
-.form-card input:not([type="checkbox"]), textarea { width: 100%; min-height: 46px; padding: 10px; color: #182b23; background: #f8faf6; border: 1px solid #cfdace; border-radius: 8px; font-size: 16px; }
+.form-card input:not([type="checkbox"]), .form-card select, textarea { width: 100%; min-height: 46px; padding: 10px; color: #182b23; background: #f8faf6; border: 1px solid #cfdace; border-radius: 8px; font-size: 16px; }
 .form-card summary { cursor: pointer; padding-block: 9px; font-weight: 750; }
 details[open] summary { margin-bottom: 12px; }
 .form-card .checkbox { display: flex; align-items: center; min-height: 45px; gap: 9px; margin-block: 7px; }
@@ -204,4 +204,39 @@ blockquote { margin: 15px 0; padding: 12px; border-radius: 8px; background: #eef
   .mobile-brand { gap: 7px; }
   .mobile-brand strong { font-size: 17px; }
   .account-actions .language { min-width: 52px; }
+}
+
+.order-details { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 0; border: 0; min-width: 0; }
+.receipt-dialog { width: min(820px, calc(100% - 24px)); max-height: 94dvh; padding: 0; background: #fff; }
+.receipt-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); background: var(--cream); }
+.slip { padding: clamp(10px, 3vw, 26px); color: #111; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.slip-header { text-align: center; border-bottom: 2px solid; padding-bottom: 5px; margin-bottom: 9px; }
+.slip-header strong { display: block; font: bold 25px Georgia, serif; }
+.slip-header h2 { font-size: 14px; letter-spacing: normal; }
+.slip-name { text-align: center; border: 2px solid; padding: 5px 8px; margin-bottom: 9px; }
+.slip-name strong { font-size: 24px; }
+.slip-grid, .slip-notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid; }
+.slip-pair { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; padding: 4px 8px; box-shadow: 0 -1px #aaa; }
+.slip-pair span { font-weight: 700; }
+.slip-pair bdi { min-width: 0; }
+.slip-thanks { text-align: center; margin: 8px 0; color: inherit; }
+.slip-cut { text-align: center; border-block: 1px dashed; padding: 2px; margin-bottom: 10px; }
+.slip-order { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 9px; }
+.slip-measurements { grid-auto-flow: column; grid-template-rows: repeat(6, auto); }
+.slip-measurements .slip-pair bdi { font-weight: 700; border-bottom: 1px solid; min-width: 32px; text-align: center; }
+.slip-notes { grid-template-columns: 1fr; margin-top: 9px; }
+@media (max-width: 550px) {
+  .order-details { grid-template-columns: 1fr; }
+  .slip-order { grid-template-columns: 1fr; }
+}
+@media print {
+  @page { size: A4; margin: 12mm; }
+  html:has(.receipt-dialog[open]), body:has(.receipt-dialog[open]) { background: #fff; margin: 0; min-width: 0; }
+  body:has(.receipt-dialog[open]) > :not(.receipt-dialog) { display: none !important; }
+  .receipt-dialog[open] { position: static; width: auto; max-width: none; height: auto; max-height: none; overflow: visible; margin: 0; border: 0; }
+  .receipt-dialog::backdrop, .receipt-actions { display: none; }
+  .slip { padding: 0; }
+  .slip-order { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .slip section, .slip-cut { break-inside: avoid; }
+  .slip-pair { box-shadow: none; border-bottom: 1px solid #aaa; }
 }

@@ -38,6 +38,7 @@ FIELDS = {
     "shalwarLambai", "pancha", "chorhai", "collarPattaType",
     "collarPattaSize", "kafType", "kafSize", "pattiKaj", "pattiSize",
     "pocketType", "pocketSize", "frontPocket", "frontPocketSize",
+    "shirtWidth", "sidePockets", "hemShape", "buttonColor",
 }
 ASSETS = {
     "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -72,6 +73,10 @@ def initialize():
                 sms TEXT NOT NULL DEFAULT 'none', recipient TEXT, message TEXT
             );
         """)
+        conn.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}
+        if "receipt" not in columns:
+            conn.execute("ALTER TABLE orders ADD COLUMN receipt TEXT")
 
 
 def hash_password(password, salt):
@@ -109,8 +114,19 @@ def customer_data(data):
     fields = data.get("measurements", {})
     if not isinstance(fields, dict):
         raise ValueError("customer")
-    measurements = {k: str(v).strip()[:60] for k, v in fields.items() if k in FIELDS and str(v).strip()}
-    return name, phone, json.dumps(measurements, ensure_ascii=False), str(data.get("notes", "")).strip()[:500]
+    measurements = {
+        key: str(value).strip()[:60] if value is not None else ""
+        for key, value in fields.items() if key in FIELDS
+    }
+    return name, phone, measurements, str(data.get("notes", "")).strip()[:500]
+
+
+def order_amount(value):
+    if value is None or value == "":
+        return None
+    if type(value) not in (int, str) or not re.fullmatch(r"[0-9]{1,9}", str(value)):
+        raise ValueError("amount")
+    return int(value)
 
 
 def sms_request(phone, message):
@@ -196,6 +212,9 @@ class Handler(BaseHTTPRequestHandler):
                 for customer in customers:
                     customer["measurements"] = json.loads(customer["measurements"])
                 orders = [dict(row) for row in conn.execute("SELECT * FROM orders ORDER BY id DESC")]
+                for order in orders:
+                    if order["receipt"] is not None:
+                        order["receipt"] = json.loads(order["receipt"])
             self.api(200, {"customers": customers, "orders": orders, "autoSms": all(TWILIO)})
             return
         if path in ASSETS:
@@ -238,28 +257,47 @@ class Handler(BaseHTTPRequestHandler):
 
     def mutate(self, path, data):
         if path == "/api/customers":
-            values = customer_data(data)
+            name, phone, measurements, notes = customer_data(data)
             customer_id = data.get("id")
             new_order = data.get("newOrder") is True
             due = date.fromisoformat(data["due"]).isoformat() if new_order and data.get("due") else None
+            price = order_amount(data.get("price")) if new_order else None
+            advance = order_amount(data.get("advance")) if new_order else None
+            if (advance or 0) > (price or 0):
+                return 400, {"error": "advance"}
+            order_id = None
             with closing(connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                previous = {}
+                if customer_id is not None:
+                    if type(customer_id) is not int:
+                        raise ValueError("id")
+                    saved = conn.execute("SELECT measurements FROM customers WHERE id=?", (customer_id,)).fetchone()
+                    if saved is None:
+                        return 404, {"error": "missing"}
+                    previous = json.loads(saved["measurements"])
+                measurements = {key: value for key, value in (previous | measurements).items() if value}
+                encoded = json.dumps(measurements, ensure_ascii=False)
+                values = name, phone, encoded, notes
                 if customer_id is None:
                     customer_id = conn.execute(
                         "INSERT INTO customers (name, phone, measurements, notes) VALUES (?, ?, ?, ?)", values
                     ).lastrowid
-                elif type(customer_id) is not int:
-                    raise ValueError("id")
-                elif not conn.execute(
-                    "UPDATE customers SET name=?, phone=?, measurements=?, notes=? WHERE id=?",
-                    (*values, customer_id)
-                ).rowcount:
-                    return 404, {"error": "missing"}
-                if new_order:
+                else:
                     conn.execute(
-                        "INSERT INTO orders (customer_id, created_at, due) VALUES (?, ?, ?)",
-                        (customer_id, date.today().isoformat(), due),
+                        "UPDATE customers SET name=?, phone=?, measurements=?, notes=? WHERE id=?",
+                        (*values, customer_id),
                     )
-            return 200, {"id": customer_id}
+                if new_order:
+                    receipt = json.dumps({
+                        "name": name, "phone": phone, "measurements": measurements, "notes": notes,
+                        "price": price, "advance": (advance or 0) if price is not None else advance,
+                    }, ensure_ascii=False)
+                    order_id = conn.execute(
+                        "INSERT INTO orders (customer_id, created_at, due, receipt) VALUES (?, ?, ?, ?)",
+                        (customer_id, date.today().isoformat(), due, receipt),
+                    ).lastrowid
+            return 200, {"id": customer_id, "orderId": order_id}
         match = re.fullmatch(r"/api/orders/([0-9]+)/ready", path)
         if match:
             return self.ready(int(match[1]))

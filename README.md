@@ -22,6 +22,12 @@ Open the HTTPS address on the phone and choose **Add to Home Screen** or **Insta
 2. Under **گاہک**, search by name or number, open saved measurements, or create another order.
 3. Under **آرڈر**, tap **تیار ہوگیا**. In phone SMS mode, tap **پیغام کھولیں**, then tap **Send** in the phone's SMS app.
 
+## Print an order slip
+
+With **سلائی کا آرڈر بنائیں** selected, enter the pickup date, price, and advance if available. Saving opens a slip with the customer receipt above the cut line and the shop’s measurements below it. Choose **پرچی پرنٹ کریں** to print it or save a PDF from your browser. Reopen it later with **پرچی** on the order.
+
+New slips keep the customer details and measurements from the time the order was entered. Older orders use the current customer details and show a dash for prices that were never stored. Old measurement fields outside the new form remain in SQLite.
+
 ## Automatic SMS
 
 Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM` in the deployment's secret settings. `TWILIO_FROM` can be an SMS-capable sender or a Twilio Messaging Service SID. The server needs HTTPS access to `api.twilio.com`. Verify which sender and account permissions support delivery to your customers' country before going live.
