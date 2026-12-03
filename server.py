@@ -48,6 +48,7 @@ ASSETS = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/icon.png": ("icon.png", "image/png"), "/icon-512.png": ("icon-512.png", "image/png"),
     "/atelier.webp": ("atelier.webp", "image/webp"),
+    "/login-background.webp": ("login-background.webp", "image/webp"),
 }
 
 

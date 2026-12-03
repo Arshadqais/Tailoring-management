@@ -448,7 +448,17 @@ function showSlip(details, customerId, order = null) {
     </div>
     <article class="slip" lang="ur" dir="rtl">
       ${order ? `<section>
-        ${header("کسٹمر رسید")}
+        <header class="slip-header slip-shop">
+          <strong lang="en" dir="ltr">JALAL TAILORS</strong>
+          <address class="slip-shop-details" lang="en" dir="ltr">
+            <div class="slip-shop-location">Main Bazar Chinglai <span aria-hidden="true">·</span> Proprietor: Raza Ullah</div>
+            <div class="slip-shop-contacts">
+              <div>Raza Ullah <a href="tel:+923181522697">+92 318 1522697</a></div>
+              <div>Jalal-ud-Din <a href="tel:+923139404262">+92 313 9404262</a></div>
+            </div>
+          </address>
+          <h2>کسٹمر رسید</h2>
+        </header>
         <div class="slip-name"><div>نام</div><strong><bdi>${safe(details.name)}</bdi></strong></div>
         <div class="slip-grid">
           ${pair("موبائل نمبر", phone)}${pair("آرڈر تاریخ", order.created_at)}
