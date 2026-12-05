@@ -39,6 +39,7 @@ const measureGroups = [
     ["frontPocket", "Front pocket", "فرنٹ جیب", [
       ["yes", "Yes", "ہاں"], ["no", "No", "نہیں"],
     ]],
+    ["frontPocketSize", "Front pocket size", "فرنٹ جیب کا سائز"],
     ["sidePockets", "Side pockets", "سائیڈ جیب", [
       ["1", "1", "۱"], ["2", "2", "۲"],
     ]],
@@ -74,6 +75,15 @@ const dateText = value => value
   ? new Intl.DateTimeFormat(tr("en-PK", "ur-PK"), {day: "numeric", month: "short", timeZone: "UTC"}).format(new Date(value))
   : "";
 const customerFor = order => state.customers.find(customer => customer.id === order.customer_id);
+function splitHalf(value = "") {
+  const half = /^(?:([0-9٠-٩۰-۹]+)\.50*|(?:([0-9٠-٩۰-۹]+)\s*)?(?:1\/2|½))$/.exec(value);
+  return half ? {whole: half[1] ?? half[2] ?? "", half: true} : {whole: value, half: false};
+}
+
+function joinHalf(whole, half) {
+  return half ? [whole, "1/2"].filter(Boolean).join(" ") : whole;
+}
+
 const collarSizeLabels = type => {
   if (type === "collar") return ["Collar size", "کالر کا سائز"];
   if (type === "band") return ["Band size", "بین کا سائز"];
@@ -330,15 +340,26 @@ function listing() {
 function form() {
   const field = ([key, en, ur, options]) => {
     const value = editing?.measurements[key] ?? "";
-    if (key === "collarPattaSize") {
-      const type = editing?.measurements.collarPattaType;
-      return `<label data-collar-size ${type ? "" : "hidden"}>
-        <span>${tr(...collarSizeLabels(type))}</span>
-        <input name="${key}" inputmode="decimal" maxlength="60" placeholder="—" value="${safe(value)}">
-      </label>`;
-    }
     if (!Array.isArray(options)) {
-      return `<label>${tr(en, ur)}<input name="${key}" inputmode="${options ? "text" : "decimal"}" maxlength="60" placeholder="—" value="${safe(value)}"></label>`;
+      const type = editing?.measurements.collarPattaType;
+      const collarSize = key === "collarPattaSize";
+      const pocketSize = key === "frontPocketSize";
+      const label = collarSize ? tr(...collarSizeLabels(type)) : tr(en, ur);
+      const {whole, half} = splitHalf(value);
+      const attributes = collarSize
+        ? `data-collar-size ${type ? "" : "hidden"}`
+        : pocketSize ? `data-pocket-size ${editing?.measurements.frontPocket === "yes" ? "" : "hidden"}` : "";
+      return `<div class="size-field" ${attributes}>
+        <label for="size-${key}" class="size-label">${label}</label>
+        <div class="size-control">
+          <input id="size-${key}" name="${key}" inputmode="decimal" maxlength="60" placeholder="—" value="${safe(whole)}" data-size>
+          <label class="half-choice">
+            <input type="checkbox" name="${key}Half" data-half ${half ? "checked" : ""} ${whole && !/^[0-9٠-٩۰-۹]+$/.test(whole) ? "disabled" : ""}
+              aria-label="${tr("Add half an inch", "آدھا انچ شامل کریں")} · ${label}">
+            <span aria-hidden="true" dir="ltr">1/2</span>
+          </label>
+        </div>
+      </div>`;
     }
     if (key === "cuffStyle") {
       return `<fieldset class="cuff-choice">
@@ -358,10 +379,12 @@ function form() {
     </select></label>`;
   };
   const group = ([en, ur, fields]) => {
-    const pairedSizes = {collarPattaType: "collarPattaSize", cuffStyle: "kafSize"};
+    const pairedSizes = {collarPattaType: "collarPattaSize", cuffStyle: "kafSize", frontPocket: "frontPocketSize"};
     const inputs = fields.filter(([key]) => !Object.values(pairedSizes).includes(key)).map(spec => {
       const size = fields.find(([key]) => key === pairedSizes[spec[0]]);
-      return size ? `<div class="measurement-pair">${field(spec)}${field(size)}</div>` : field(spec);
+      if (!size) return field(spec);
+      const layout = spec[0] === "collarPattaType" ? "collar-row" : "measurement-pair";
+      return `<div class="${layout}">${field(spec)}${field(size)}</div>`;
     });
     return `<section class="form-card"><h2>${icon("ruler")} ${tr(en, ur)}</h2>
       <div class="form-grid measurements">${inputs.join("")}</div></section>`;
@@ -421,10 +444,16 @@ function showSlip(details, customerId, order = null) {
   const pair = (label, value) => `<div class="slip-pair"><span>${label}</span><bdi>${safe(value || "—")}</bdi></div>`;
   const header = title => `<header class="slip-header"><strong lang="en" dir="ltr">JALAL TAILORS</strong><h2>${title}</h2></header>`;
   const measurements = ([, , fields]) => fields.map(([key, , ur, options]) => {
-    const value = details.measurements[key];
+    const value = details.measurements[key] ?? "";
+    if (key === "frontPocketSize") {
+      const pocket = details.measurements.frontPocket;
+      if (pocket === "no" || (!pocket && !value)) return "";
+    }
     const choice = Array.isArray(options) ? options.find(([option]) => option === value) : null;
     const label = key === "collarPattaSize" ? collarSizeLabels(details.measurements.collarPattaType)[1] : ur;
-    return pair(label, choice?.[2] ?? value);
+    if (Array.isArray(options)) return pair(label, choice?.[2] ?? value);
+    const {whole, half} = splitHalf(value);
+    return pair(label, joinHalf(whole, half));
   }).join("");
   const legacyPayment = order && details.advance != null
     ? pair("ایڈوانس", money(details.advance)) + pair("باقی رقم", money(details.price == null ? null : details.price - details.advance))
@@ -518,13 +547,19 @@ app.addEventListener("click", async event => {
       const current = Object.fromEntries(new FormData(form));
       for (const key of ["due", "price", "quantity"]) current[key] = form.elements[key].value;
       render();
-      const fields = document.querySelector("form").elements;
+      const updatedForm = document.querySelector("#measurement-form");
+      const fields = updatedForm.elements;
       for (const [key, value] of Object.entries(current)) {
-        if (key !== "newOrder") fields[key].value = value;
+        if (key !== "newOrder" && !fields[key].matches?.("[data-half]")) fields[key].value = value;
+      }
+      for (const size of updatedForm.querySelectorAll("[data-size]")) {
+        const half = syncHalfChoice(size);
+        half.checked = !half.disabled && Object.hasOwn(current, half.name);
       }
       fields.newOrder.checked = Boolean(current.newOrder);
       toggleOrderDetails(Boolean(current.newOrder));
       updateCollarSize(fields.collarPattaType.value);
+      updatePocketSize(fields.frontPocket.value);
     } else render();
     return;
   }
@@ -579,7 +614,20 @@ function toggleOrderDetails(visible) {
 function updateCollarSize(type) {
   const size = document.querySelector("[data-collar-size]");
   size.hidden = !type;
-  size.querySelector("span").textContent = tr(...collarSizeLabels(type));
+  const label = tr(...collarSizeLabels(type));
+  size.querySelector(".size-label").textContent = label;
+  size.querySelector("[data-half]").setAttribute("aria-label", `${tr("Add half an inch", "آدھا انچ شامل کریں")} · ${label}`);
+}
+
+function updatePocketSize(choice) {
+  document.querySelector("[data-pocket-size]").hidden = choice !== "yes";
+}
+
+function syncHalfChoice(size) {
+  const half = size.closest(".size-field").querySelector("[data-half]");
+  half.disabled = Boolean(size.value.trim()) && !/^[0-9٠-٩۰-۹]+$/.test(size.value.trim());
+  if (half.disabled) half.checked = false;
+  return half;
 }
 
 app.addEventListener("input", event => {
@@ -590,6 +638,8 @@ app.addEventListener("input", event => {
   }
   if (event.target.name === "newOrder") toggleOrderDetails(event.target.checked);
   if (event.target.name === "collarPattaType") updateCollarSize(event.target.value);
+  if (event.target.name === "frontPocket") updatePocketSize(event.target.value);
+  if (event.target.hasAttribute("data-size")) syncHalfChoice(event.target);
 });
 
 async function submitLogin(event) {
@@ -626,7 +676,9 @@ app.addEventListener("submit", async event => {
     id: editing?.id, name: values.get("name"), phone: values.get("phone"),
     notes: values.get("notes"), due: values.get("due"), newOrder: values.has("newOrder"),
     price: values.get("price"), quantity: values.get("quantity"),
-    measurements: Object.fromEntries(measureFields.map(([key]) => [key, values.get(key)])),
+    measurements: Object.fromEntries(measureFields.map(([key, , , options]) => [
+      key, Array.isArray(options) ? values.get(key) : joinHalf(values.get(key).trim(), values.has(key + "Half")),
+    ])),
   };
   const submit = event.submitter;
   const buttons = event.target.querySelectorAll("[type=submit]");

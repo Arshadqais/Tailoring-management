@@ -284,3 +284,25 @@ blockquote { margin: 15px 0; padding: 12px; border-radius: 8px; background: #eef
   .record-actions { width: 100%; }
   .record-actions .button { margin-inline-start: 0; }
 }
+
+.size-field { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.size-control { display: flex; min-width: 0; gap: 4px; align-items: stretch; }
+.form-card .size-control > input { flex: 1 1 0; min-width: 0; }
+.form-card .half-choice {
+  position: relative; display: grid; place-items: center; flex: 0 0 40px; min-height: 44px;
+  border: 1px solid #cfdace; border-radius: 8px; background: #f8faf6; cursor: pointer;
+}
+.half-choice input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: inherit; }
+.half-choice:has(input:checked) { background: #205642; border-color: #205642; color: #fff; }
+.half-choice:has(input:focus-visible) { outline: 3px solid #568b6e; outline-offset: 2px; }
+.half-choice:has(input:disabled) { opacity: .55; cursor: default; }
+.collar-row {
+  grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start; gap: 10px; border: 1px solid #cfdace; border-radius: 10px;
+  padding: 9px; background: #f8faf6;
+}
+.collar-row:has([data-collar-size][hidden]) { grid-template-columns: minmax(0, 1fr); }
+.collar-row > label, .collar-row .size-field { min-width: 0; }
+.form-card .collar-row select, .form-card .collar-row .size-control > input {
+  background: transparent; border-color: transparent; border-bottom-color: #aebbaf; border-radius: 0;
+}
