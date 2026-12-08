@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: jalal-tailors
+    runtime: python
+    plan: starter
+    buildCommand: python -m py_compile server.py
+    startCommand: python server.py
+    healthCheckPath: /
+    envVars:
+      - key: TAILOR_HOST
+        value: "0.0.0.0"
+      - key: TAILOR_DB
+        value: /var/data/tailor.sqlite3
+    disk:
+      name: tailor-data
+      mountPath: /var/data
+      sizeGB: 1

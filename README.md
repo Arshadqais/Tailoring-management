@@ -18,6 +18,14 @@ Open `http://127.0.0.1:3000` in Chrome or Edge and keep the terminal running. Ch
 2. Choose **ناپ بدلیں** to edit saved measurements, or **ناپ پرنٹ کریں** to print them as saved. **محفوظ کریں اور پرنٹ کریں** prints after saving changes.
 3. Choose **نیا آرڈر** on the customer’s record to start a repeat order with the saved measurements filled in. Review or change them, then save. The order keeps its own copy for reprinting later.
 
+## Deploy on Render with a persistent disk
+
+In Render, create a **Blueprint** from this GitHub repository and review the plan and charges before deploying. The Blueprint uses a paid Starter web service with one 1 GB persistent disk. Render supplies HTTPS and the listening port. SQLite stores the live database at `/var/data/tailor.sqlite3`, which remains on the disk across restarts and redeploys.
+
+This deployment starts with an empty database when the attached disk is new. Open the Render URL and use **Create an account**. After your first login, create a test customer and confirm the record is available after a service restart. If moving an existing database later, use a consistent SQLite backup. Keep the Vercel project in place until the new deployment is verified.
+
+To make a backup from a Render shell, run `python server.py --backup` and download a copy to secure storage outside the Render disk. Configure Twilio in the Render service's **Environment** settings if you want automatic SMS.
+
 ## Use on a phone
 
 Host the app on a private HTTPS deployment with a persistent volume. Configure the host to run `python3 server.py`, set `TAILOR_HOST=0.0.0.0`, and set `TAILOR_DB` to a database path on the persistent volume. Terminate HTTPS at the hosting proxy. The server is intended to run behind that proxy as a single application process with persistent local storage. `TAILOR_PASSWORD` is no longer used. Restarting signs out active sessions. Back up the database before upgrading an existing deployment.
