@@ -306,3 +306,7 @@ blockquote { margin: 15px 0; padding: 12px; border-radius: 8px; background: #eef
 .form-card .collar-row select, .form-card .collar-row .size-control > input {
   background: transparent; border-color: transparent; border-bottom-color: #aebbaf; border-radius: 0;
 }
+
+.auth-hint { color: #ccd6c6; font-size: 12px; line-height: 1.5; }
+#login-form .auth-toggle { justify-content: center; color: #e5c48b; }
+#sms-dialog .dialog-actions { flex-wrap: wrap; }

@@ -1,6 +1,5 @@
 import argparse
 import base64
-import getpass
 import hashlib
 import hmac
 import json
@@ -8,8 +7,8 @@ import os
 import re
 import secrets
 import sqlite3
-import sys
 import time
+from collections import deque
 from contextlib import closing
 from datetime import date, datetime
 from http import HTTPStatus
@@ -23,18 +22,16 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("TAILOR_DB", ROOT / "data" / "tailor.sqlite3"))
-SHOP_USERNAME = "jalal"
 SESSION_AGE = 12 * 60 * 60
 SESSION_COOKIE = "jalal_session"
 SESSIONS = {}
 LOGIN_LOCK = Lock()
-FAILED_LOGINS = []
-PASSWORD_HASH = b""
-PASSWORD_SALT = b""
+AUTH_ATTEMPTS = deque()
 SECURE_COOKIE = False
 TWILIO = tuple(os.environ.get(key, "") for key in (
     "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_FROM"
 ))
+SMS_ACCOUNTS = {item.strip() for item in os.environ.get("TAILOR_SMS_ACCOUNT_IDS", "").split(",")}
 FIELDS = {
     "kameezLambai", "tera", "bazoo", "kamar", "kera", "chathi",
     "shalwarLambai", "pancha", "chorhai", "collarPattaType",
@@ -65,8 +62,9 @@ def initialize():
     with closing(connect()) as conn, conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript("""
-            CREATE TABLE IF NOT EXISTS shop_login (
-                id INTEGER PRIMARY KEY CHECK (id = 1), salt BLOB NOT NULL, digest BLOB NOT NULL
+            CREATE TABLE IF NOT EXISTS accounts (
+                id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE,
+                salt BLOB NOT NULL, digest BLOB NOT NULL
             );
             CREATE TABLE IF NOT EXISTS customers (
                 id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT NOT NULL,
@@ -82,6 +80,13 @@ def initialize():
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}
         if "receipt" not in columns:
             conn.execute("ALTER TABLE orders ADD COLUMN receipt TEXT")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(customers)")}
+        if "account_id" not in columns:
+            conn.execute("ALTER TABLE customers ADD COLUMN account_id INTEGER REFERENCES accounts(id)")
+        if "serial_no" not in columns:
+            conn.execute("ALTER TABLE customers ADD COLUMN serial_no INTEGER")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS customer_serial ON customers(account_id, serial_no)")
+        conn.execute("CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id)")
 
 
 def backup_database(destination):
@@ -109,25 +114,8 @@ def hash_password(password, salt):
     return hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
 
 
-def configure_password():
-    global PASSWORD_SALT, PASSWORD_HASH
-    password = os.environ.get("TAILOR_PASSWORD")
-    with closing(connect()) as conn, conn:
-        saved = conn.execute("SELECT salt, digest FROM shop_login WHERE id = 1").fetchone()
-        if password is None and saved:
-            PASSWORD_SALT, PASSWORD_HASH = saved
-            return
-        if password is None:
-            if not sys.stdin.isatty():
-                raise SystemExit("Set TAILOR_PASSWORD or start Jalal Tailors in an interactive terminal.")
-            password = getpass.getpass("Choose a Jalal Tailors password (8 characters minimum): ")
-            if password != getpass.getpass("Confirm password: "):
-                raise SystemExit("Passwords did not match. Start the app again to retry.")
-        if not 8 <= len(password) <= 256 or not password.strip():
-            raise SystemExit("Choose a password between 8 and 256 characters.")
-        PASSWORD_SALT = secrets.token_bytes(16)
-        PASSWORD_HASH = hash_password(password, PASSWORD_SALT)
-        conn.execute("INSERT OR REPLACE INTO shop_login VALUES (1, ?, ?)", (PASSWORD_SALT, PASSWORD_HASH))
+def auto_sms_enabled(account_id):
+    return all(TWILIO) and str(account_id) in SMS_ACCOUNTS
 
 
 def customer_data(data):
@@ -168,6 +156,13 @@ def sms_request(phone, message):
         with urlopen(request, timeout=10) as response:
             return "queued" if response.status == 201 else "unknown"
     except HTTPError as exc:
+        with exc:
+            try:
+                payload = json.loads(exc.read(4096))
+                code = payload.get("code") if isinstance(payload, dict) else None
+            except (ValueError, OSError):
+                code = None
+        print(f"Twilio SMS request returned HTTP {exc.code}, provider code {code if type(code) is int else 'unavailable'}", flush=True)
         return "failed" if 400 <= exc.code < 500 else "unknown"
     except OSError:
         return "unknown"
@@ -181,40 +176,58 @@ class Handler(BaseHTTPRequestHandler):
             return ""
         return cookie[SESSION_COOKIE].value if SESSION_COOKIE in cookie else ""
 
-    def authorized(self):
+    def current_account(self):
         with LOGIN_LOCK:
-            return SESSIONS.get(self.session_token(), 0) > time.monotonic()
+            session = SESSIONS.get(self.session_token())
+            return session[1] if session and session[0] > time.monotonic() else None
 
     def session_cookie(self, token, age):
         secure = "; Secure" if SECURE_COOKIE else ""
         return f"{SESSION_COOKIE}={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
 
-    def login(self, data):
+    def authenticate(self, data, signup):
         username = data.get("username")
         password = data.get("password")
-        if not isinstance(username, str) or len(username) > 64 or not isinstance(password, str) or len(password) > 256:
-            self.api(400, {"error": "invalid"})
-            return
-        with LOGIN_LOCK:
+        if not isinstance(username, str) or not isinstance(password, str) or len(password) > 256:
+            raise ValueError("credentials")
+        username = username.strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{3,32}", username):
+            raise ValueError("username")
+        if signup and (len(password) < 8 or not password.strip()):
+            raise ValueError("password")
+
+        with LOGIN_LOCK, closing(connect()) as conn, conn:
             now = time.monotonic()
-            FAILED_LOGINS[:] = [attempt for attempt in FAILED_LOGINS if now - attempt < 30]
-            if len(FAILED_LOGINS) >= 5:
-                status, result, cookie = 429, {"error": "try_later"}, None
-            elif username.strip().casefold() != SHOP_USERNAME or not hmac.compare_digest(
-                hash_password(password, PASSWORD_SALT), PASSWORD_HASH
-            ):
-                FAILED_LOGINS.append(now)
-                status, result, cookie = 401, {"error": "invalid_credentials"}, None
+            while AUTH_ATTEMPTS and now - AUTH_ATTEMPTS[0][0] >= 30:
+                AUTH_ATTEMPTS.popleft()
+            if len(AUTH_ATTEMPTS) >= 120 or sum(name == username for _, name in AUTH_ATTEMPTS) >= 8:
+                return 429, {"error": "try_later"}, None
+            AUTH_ATTEMPTS.append((now, username))
+            if signup:
+                salt = secrets.token_bytes(16)
+                digest = hash_password(password, salt)
+                account_id = conn.execute(
+                    "INSERT INTO accounts(username, salt, digest) VALUES (?, ?, ?) ON CONFLICT(username) DO NOTHING",
+                    (username, salt, digest),
+                ).lastrowid
+                if not account_id:
+                    return 409, {"error": "username_taken"}, None
+                conn.commit()
             else:
-                FAILED_LOGINS.clear()
-                for token, expires in list(SESSIONS.items()):
-                    if expires <= now:
-                        SESSIONS.pop(token)
-                SESSIONS.pop(self.session_token(), None)
-                token = secrets.token_urlsafe(32)
-                SESSIONS[token] = now + SESSION_AGE
-                status, result, cookie = 200, {"ok": True}, self.session_cookie(token, SESSION_AGE)
-        self.api(status, result, cookie)
+                account = conn.execute("SELECT * FROM accounts WHERE username=?", (username,)).fetchone()
+                salt, digest = (account["salt"], account["digest"]) if account else (bytes(16), bytes(64))
+                valid = hmac.compare_digest(hash_password(password, salt), digest)
+                if not account or not valid:
+                    return 401, {"error": "invalid_credentials"}, None
+                account_id = account["id"]
+
+            for token, (expires, _) in list(SESSIONS.items()):
+                if expires <= now:
+                    SESSIONS.pop(token)
+            SESSIONS.pop(self.session_token(), None)
+            token = secrets.token_urlsafe(32)
+            SESSIONS[token] = (now + SESSION_AGE, account_id)
+            return 201 if signup else 200, {"ok": True}, self.session_cookie(token, SESSION_AGE)
 
     def reply(self, status, body, content_type, cookie=None):
         self.send_response(status)
@@ -233,10 +246,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path.startswith("/api/"):
-            if not self.authorized():
+            account_id = self.current_account()
+            if account_id is None:
                 self.api(401, {"error": "login_required"})
                 return
-            self.get_api(path)
+            self.get_api(path, account_id)
             return
         if path in ASSETS:
             file, mime = ASSETS[path]
@@ -246,22 +260,29 @@ class Handler(BaseHTTPRequestHandler):
                 return
         self.send_error(HTTPStatus.NOT_FOUND)
 
-    def get_api(self, path):
+    def get_api(self, path, account_id):
         if path == "/api/state":
             with closing(connect()) as conn:
-                customers = [dict(row) for row in conn.execute("SELECT * FROM customers ORDER BY id DESC")]
+                customers = [dict(row) for row in conn.execute("""
+                    SELECT id, serial_no, name, phone, measurements, notes
+                    FROM customers WHERE account_id=? ORDER BY serial_no DESC
+                """, (account_id,))]
                 for customer in customers:
                     customer["measurements"] = json.loads(customer["measurements"])
                 orders = [dict(row) for row in conn.execute("""
-                    SELECT id, customer_id, created_at, due, status, sms, recipient, message
-                    FROM orders ORDER BY id DESC
-                """)]
-            self.api(200, {"customers": customers, "orders": orders, "autoSms": all(TWILIO)})
+                    SELECT o.id, o.customer_id, o.created_at, o.due, o.status, o.sms, o.recipient, o.message
+                    FROM orders o JOIN customers c ON c.id=o.customer_id
+                    WHERE c.account_id=? ORDER BY o.id DESC
+                """, (account_id,))]
+            self.api(200, {"customers": customers, "orders": orders, "autoSms": auto_sms_enabled(account_id)})
             return
         match = re.fullmatch(r"/api/orders/([0-9]{1,18})/receipt", path)
         if match:
             with closing(connect()) as conn:
-                row = conn.execute("SELECT receipt FROM orders WHERE id=?", (int(match[1]),)).fetchone()
+                row = conn.execute("""
+                    SELECT o.receipt FROM orders o JOIN customers c ON c.id=o.customer_id
+                    WHERE o.id=? AND c.account_id=?
+                """, (int(match[1]), account_id)).fetchone()
             if row:
                 self.api(200, {"receipt": json.loads(row["receipt"]) if row["receipt"] else None})
                 return
@@ -279,25 +300,26 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError("request")
             path = urlsplit(self.path).path
-            if path == "/api/login":
-                self.login(data)
+            if path in {"/api/login", "/api/signup"}:
+                self.api(*self.authenticate(data, signup=path == "/api/signup"))
                 return
             if path == "/api/logout":
                 with LOGIN_LOCK:
                     SESSIONS.pop(self.session_token(), None)
                 self.api(200, {"ok": True}, self.session_cookie("", 0))
                 return
-            if not self.authorized():
+            account_id = self.current_account()
+            if account_id is None:
                 self.api(401, {"error": "login_required"})
                 return
-            status, result = self.mutate(path, data)
+            status, result = self.mutate(path, data, account_id)
             self.api(status, result)
         except (ValueError, TypeError, OverflowError):
             self.api(400, {"error": "invalid"})
         except sqlite3.Error:
             self.api(503, {"error": "database"})
 
-    def mutate(self, path, data):
+    def mutate(self, path, data, account_id):
         if path == "/api/customers":
             name, phone, measurements, notes = customer_data(data)
             customer_id = data.get("id")
@@ -314,7 +336,9 @@ class Handler(BaseHTTPRequestHandler):
                 if customer_id is not None:
                     if type(customer_id) is not int:
                         raise ValueError("id")
-                    saved = conn.execute("SELECT measurements FROM customers WHERE id=?", (customer_id,)).fetchone()
+                    saved = conn.execute(
+                        "SELECT measurements FROM customers WHERE id=? AND account_id=?", (customer_id, account_id)
+                    ).fetchone()
                     if saved is None:
                         return 404, {"error": "missing"}
                     previous = json.loads(saved["measurements"])
@@ -322,13 +346,14 @@ class Handler(BaseHTTPRequestHandler):
                 encoded = json.dumps(measurements, ensure_ascii=False)
                 values = name, phone, encoded, notes
                 if customer_id is None:
-                    customer_id = conn.execute(
-                        "INSERT INTO customers (name, phone, measurements, notes) VALUES (?, ?, ?, ?)", values
-                    ).lastrowid
+                    customer_id = conn.execute("""
+                        INSERT INTO customers (name, phone, measurements, notes, account_id, serial_no)
+                        SELECT ?, ?, ?, ?, ?, COALESCE(MAX(serial_no), 0) + 1 FROM customers WHERE account_id=?
+                    """, (*values, account_id, account_id)).lastrowid
                 else:
                     conn.execute(
-                        "UPDATE customers SET name=?, phone=?, measurements=?, notes=? WHERE id=?",
-                        (*values, customer_id),
+                        "UPDATE customers SET name=?, phone=?, measurements=?, notes=? WHERE id=? AND account_id=?",
+                        (*values, customer_id, account_id),
                     )
                 if new_order:
                     receipt = json.dumps({
@@ -340,25 +365,25 @@ class Handler(BaseHTTPRequestHandler):
                         (customer_id, date.today().isoformat(), due, receipt),
                     ).lastrowid
             return 200, {"id": customer_id, "orderId": order_id}
-        match = re.fullmatch(r"/api/orders/([0-9]+)/ready", path)
+        match = re.fullmatch(r"/api/orders/([0-9]{1,18})/ready", path)
         if match:
-            return self.ready(int(match[1]))
+            return self.ready(int(match[1]), account_id)
         return 404, {"error": "missing"}
 
-    def ready(self, order_id):
+    def ready(self, order_id, account_id):
         with closing(connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             order = conn.execute("""
                 SELECT orders.*, customers.phone, customers.name FROM orders
-                JOIN customers ON customers.id = orders.customer_id WHERE orders.id=?
-            """, (order_id,)).fetchone()
+                JOIN customers ON customers.id = orders.customer_id WHERE orders.id=? AND customers.account_id=?
+            """, (order_id, account_id)).fetchone()
             if not order:
                 return 404, {"error": "missing"}
             if order["status"] == "ready":
                 return 200, {"sms": order["sms"], "phone": order["recipient"], "message": order["message"]}
             phone = order["phone"]
             message = f"Assalam o Alaikum {order['name']}, aap ke kapray tayyar hain. Aap dukaan se le sakte hain."
-            sms = "sending" if all(TWILIO) else "manual"
+            sms = "sending" if auto_sms_enabled(account_id) else "manual"
             conn.execute(
                 "UPDATE orders SET status='ready', sms=?, recipient=?, message=? WHERE id=?",
                 (sms, phone, message, order_id),
@@ -376,6 +401,7 @@ if __name__ == "__main__":
     default_backup = DB.parent / "backups" / f"tailor-{datetime.now():%Y%m%d-%H%M%S}.sqlite3"
     parser.add_argument("--backup", nargs="?", const=default_backup, type=Path, metavar="FILE",
                         help="Make a consistent backup, optionally at a specified file path.")
+    parser.add_argument("--list-accounts", action="store_true", help="List account IDs for SMS configuration.")
     args = parser.parse_args()
     if args.backup is not None:
         backup_database(args.backup)
@@ -383,7 +409,11 @@ if __name__ == "__main__":
     host = os.environ.get("TAILOR_HOST", "127.0.0.1")
     SECURE_COOKIE = host not in {"127.0.0.1", "localhost"}
     initialize()
-    configure_password()
+    if args.list_accounts:
+        with closing(connect()) as conn:
+            for account in conn.execute("SELECT id, username FROM accounts ORDER BY id"):
+                print(f"{account['id']}\t{account['username']}")
+        raise SystemExit(0)
     with ThreadingHTTPServer((host, int(os.environ.get("PORT", "3000"))), Handler) as server:
         print(f"Jalal Tailors listening on {server.server_address}", flush=True)
         server.serve_forever()

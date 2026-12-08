@@ -10,7 +10,7 @@ Open the project folder in VS Code and run this in its PowerShell terminal with 
 py server.py
 ```
 
-Open `http://127.0.0.1:3000` in Chrome or Edge and keep the terminal running. Log in as `jalal` with the shop password. On a new database, choose and confirm a password in the terminal on first launch. Existing databases keep their saved password.
+Open `http://127.0.0.1:3000` in Chrome or Edge and keep the terminal running. Choose **Create an account** to set your own username and password. Sign in with those credentials on later visits. Each account starts with an empty customer list and its own serial numbers. The former shared login and its customer records are unavailable in the website. Existing SQLite rows are retained during the upgrade so the host can still make a backup.
 
 ## Find, edit, and print measurements
 
@@ -20,7 +20,7 @@ Open `http://127.0.0.1:3000` in Chrome or Edge and keep the terminal running. Lo
 
 ## Use on a phone
 
-Host the app on a private HTTPS deployment with a persistent volume. Configure the host to run `python3 server.py`, set `TAILOR_HOST=0.0.0.0` and a strong `TAILOR_PASSWORD` in its secret settings, and set `TAILOR_DB` to a database path on the persistent volume. Terminate HTTPS at the hosting proxy. The development server is meant to sit behind that proxy. Restrict access to the shop's users. To reset the password, stop the server, start it once with a new `TAILOR_PASSWORD` value (8–256 characters), then remove the variable for subsequent starts. Restarting signs out active sessions.
+Host the app on a private HTTPS deployment with a persistent volume. Configure the host to run `python3 server.py`, set `TAILOR_HOST=0.0.0.0`, and set `TAILOR_DB` to a database path on the persistent volume. Terminate HTTPS at the hosting proxy. The server is intended to run behind that proxy as a single application process with persistent local storage. `TAILOR_PASSWORD` is no longer used. Restarting signs out active sessions. Back up the database before upgrading an existing deployment.
 
 Open the HTTPS address on the phone and choose **Add to Home Screen** or **Install app** in the browser menu. Internet access to the server is required for saving and retrieving measurements.
 
@@ -36,9 +36,11 @@ New slips keep the customer details and measurements from the time the order was
 
 ## Automatic SMS
 
-Set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM` in the deployment's secret settings. `TWILIO_FROM` can be an SMS-capable sender or a Twilio Messaging Service SID. The server needs HTTPS access to `api.twilio.com`. Verify which sender and account permissions support delivery to your customers' country before going live.
+1. Create the intended shop account through signup. On the host, run `python3 server.py --list-accounts` using the deployed database to find that account's ID.
+2. Set `TAILOR_SMS_ACCOUNT_IDS` to the approved IDs, separated by commas. Configure `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM` in the host’s secret settings. `TWILIO_FROM` can be a supported SMS sender or a Twilio Messaging Service SID. The server needs HTTPS access to `api.twilio.com`.
+3. In Twilio, verify messaging permissions for Pakistan, an eligible sender, and any trial-recipient verification requirements. Pakistan numbers are stored as `+92…`. Restart the deployment and mark a test order ready for a number you control. Check the Twilio messaging logs for delivery or a carrier error. An accepted request is shown as queued. The website does not track final carrier delivery.
 
-Once configured, marking an order ready submits its SMS to Twilio. The app shows whether Twilio accepted it for delivery. Check actual delivery in Twilio's messaging logs. If the response is uncertain, check those logs before sending again.
+A public signup cannot use the deployment’s Twilio credentials unless the account ID is approved. Accounts without automatic SMS can open SMS on a phone or copy the prepared message from a laptop. If Twilio reports a definite rejection, the same manual option is available. If the status is uncertain, check the provider logs before sending again.
 
 ## Keep records long term
 
@@ -50,6 +52,6 @@ In another VS Code terminal, create a dated, verified backup even while the webs
 py server.py --backup
 ```
 
-Copy the resulting file from `data/backups` to a secure location on a separate drive. On a new PC, with the website stopped, place a copy of the chosen backup at `data/tailor.sqlite3`. It includes customer details, orders, and the saved password hash.
+Copy the resulting file from `data/backups` to a secure location on a separate drive. On a new PC, with the website stopped, place a copy of the chosen backup at `data/tailor.sqlite3`. It includes customer details, orders, and the account password hashes.
 
 The uploaded website's files define the old form. Any records previously saved in a browser stay in that browser's local storage and are not included in the uploaded source files.

@@ -66,6 +66,7 @@ const search = {name: "", number: ""};
 let error = false;
 let loading = true;
 let signedIn = null;
+let signingUp = false;
 let toastTimer;
 const tr = (en, ur) => lang === "ur" ? ur : en;
 const safe = value => String(value ?? "").replace(/[&<>"']/g, char => (
@@ -97,7 +98,7 @@ async function api(path, data) {
   const response = await fetch(path, data === undefined ? {} : {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
   });
-  if (response.status === 401 && path !== "/api/login") {
+  if (response.status === 401 && !["/api/login", "/api/signup"].includes(path)) {
     signedIn = false;
     state = {customers: [], orders: [], autoSms: false};
     editing = null;
@@ -162,6 +163,7 @@ function languageButton() {
 }
 
 function loginScreen() {
+  const action = signingUp ? tr("Create account", "اکاؤنٹ بنائیں") : tr("Log in", "لاگ اِن");
   return `<main class="login-page" aria-labelledby="login-title">
     <section class="login-card">
       <div class="login-cover"><span class="brand-icon">${icon("scissors")}</span>${languageButton()}</div>
@@ -169,13 +171,20 @@ function loginScreen() {
         <h1 id="login-title" lang="en" dir="ltr">Jalal Tailors</h1>
         <form id="login-form">
           <label>${tr("Username", "یوزر نیم")}
-            <input name="username" autocomplete="username" required maxlength="64" dir="ltr" value="jalal" autocapitalize="none" spellcheck="false">
+            <input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\\-]+" dir="ltr" autocapitalize="none" spellcheck="false">
           </label>
           <label>${tr("Password", "پاس ورڈ")}
-            <input type="password" name="password" autocomplete="current-password" required maxlength="256" dir="ltr">
+            <input type="password" name="password" autocomplete="${signingUp ? "new-password" : "current-password"}" ${signingUp ? 'minlength="8"' : ""} required maxlength="256" dir="ltr">
           </label>
+          ${signingUp ? `<label>${tr("Confirm password", "پاس ورڈ دوبارہ لکھیں")}
+            <input type="password" name="confirm" autocomplete="new-password" required maxlength="256" dir="ltr">
+          </label>
+          <p class="auth-hint">${tr("Use 3–32 letters, numbers, dots, hyphens or underscores for your username and at least 8 characters for your password.", "یوزر نیم میں ۳ سے ۳۲ انگریزی حروف، اعداد، نقطہ، ہائفن یا انڈر اسکور استعمال کریں۔ پاس ورڈ کم از کم ۸ حروف کا رکھیں۔")}</p>` : ""}
           <p id="login-error" role="alert" hidden></p>
-          <button type="submit" class="button primary">${tr("Log in", "لاگ اِن")}</button>
+          <button type="submit" class="button primary">${action}</button>
+          <button type="button" class="text-button auth-toggle" id="auth-toggle">${signingUp
+            ? tr("Already have an account? Log in", "پہلے سے اکاؤنٹ ہے؟ لاگ اِن کریں")
+            : tr("Create an account", "نیا اکاؤنٹ بنائیں")}</button>
         </form>
       </div>
     </section>
@@ -280,7 +289,7 @@ function orderRow(order) {
     <button class="button secondary small" data-receipt="${order.id}">${icon("print")} ${tr("Slip", "پرچی")}</button>
     <span class="badge ${ready ? "ready" : ""}">${ready ? tr("Ready", "تیار") : tr("In progress", "زیرِ کام")}</span>
     ${ready
-      ? (["manual", "failed"].includes(order.sms) ? `<a class="button secondary small" href="${safe(smsLink(order.recipient, order.message))}">${icon("message")} ${tr("SMS", "پیغام")}</a>` : "")
+      ? (["manual", "failed"].includes(order.sms) ? `<button class="button secondary small" data-sms="${order.id}">${icon("message")} ${tr("SMS", "پیغام")}</button>` : "")
       : `<button class="button secondary small" data-ready="${order.id}">${icon("check")} ${tr("Mark ready", "تیار ہوگیا")}</button>`}
   </article>`;
 }
@@ -288,7 +297,7 @@ function orderRow(order) {
 function customerRow(customer) {
   return `<article class="record"><span class="avatar">${icon("users")}</span>
     <div class="record-copy"><strong><bdi>${safe(customer.name)}</bdi></strong>
-      <small><bdi>${safe(localPhone(customer.phone))}</bdi> · <bdi>${serial(customer.id)}</bdi></small></div>
+      <small><bdi>${safe(localPhone(customer.phone))}</bdi> · <bdi>${serial(customer.serial_no)}</bdi></small></div>
     <div class="record-actions">
       <button class="button secondary small" data-edit="${customer.id}">${icon("ruler")} ${tr("Edit measurements", "ناپ بدلیں")}</button>
       <button class="button secondary small" data-print-customer="${customer.id}">${icon("print")} ${tr("Print measurements", "ناپ پرنٹ کریں")}</button>
@@ -305,7 +314,7 @@ function results() {
   const serialDigits = /^(?:n-)?\d+$/.test(number) ? number.replace(/^n-/, "").replace(/^0+(?=\d)/, "") : "";
   const matches = customer => customer &&
     customer.name.toLocaleLowerCase().replace(/\s+/g, " ").includes(name) &&
-    (!number || String(customer.id) === serialDigits || (mobileDigits && (
+    (!number || String(customer.serial_no) === serialDigits || (mobileDigits && (
       customer.phone.slice(1).includes(mobileDigits) || localPhone(customer.phone).includes(mobileDigits)
     )));
   const rows = page === "customers"
@@ -394,7 +403,7 @@ function form() {
     <h1>${editing ? (orderDefault ? tr("New order", "نیا آرڈر") : tr("Saved measurements", "محفوظ ناپ")) : tr("New measurement", "نیا ناپ")}</h1>
     <form id="measurement-form">
       <section class="form-card"><h2>${icon("users")} ${tr("Customer details", "گاہک کی تفصیل")}</h2>
-        ${editing ? `<p class="form-serial">${tr("Serial number", "سیریل نمبر")} <bdi>${serial(editing.id)}</bdi></p>` : ""}
+        ${editing ? `<p class="form-serial">${tr("Serial number", "سیریل نمبر")} <bdi>${serial(editing.serial_no)}</bdi></p>` : ""}
         <div class="form-grid">
           <label>${tr("Full name", "پورا نام")}<input name="name" maxlength="100" autocomplete="off" required value="${safe(editing?.name)}"></label>
           <label>${tr("Mobile number", "موبائل نمبر")}<input name="phone" type="tel" dir="ltr" placeholder="03XX XXXXXXX" maxlength="25" autocomplete="off" required value="${safe(editing?.phone)}"></label>
@@ -430,14 +439,14 @@ async function openOrderSlip(id) {
   if (!order) return;
   try {
     const {receipt} = await api(`/api/orders/${id}/receipt`);
-    const details = receipt || customerFor(order);
-    if (details) showSlip(details, order.customer_id, order);
+    const customer = customerFor(order);
+    if (customer) showSlip(receipt || customer, customer.serial_no, order);
   } catch {
     if (signedIn) notify(tr("Couldn’t open the slip. Try again.", "پرچی نہیں کھلی۔ دوبارہ کوشش کریں۔"));
   }
 }
 
-function showSlip(details, customerId, order = null) {
+function showSlip(details, customerSerial, order = null) {
   const money = amount => amount == null ? "—" : `Rs. ${new Intl.NumberFormat("en-PK").format(amount)}`;
   const phone = localPhone(details.phone);
   const orderNumber = order && "JT-" + String(order.id).padStart(3, "0");
@@ -492,7 +501,7 @@ function showSlip(details, customerId, order = null) {
         <div class="slip-grid">
           ${pair("موبائل نمبر", phone)}${pair("آرڈر تاریخ", order.created_at)}
           ${pair("واپسی تاریخ", order.due)}${pair("قیمت", money(details.price))}
-          ${pair("سوٹوں کی تعداد", details.quantity)}${pair("سیریل نمبر", serial(customerId))}
+          ${pair("سوٹوں کی تعداد", details.quantity)}${pair("سیریل نمبر", serial(customerSerial))}
           ${legacyPayment}
         </div>
         <p class="slip-thanks">شکریہ! دوبارہ تشریف لائیے۔</p>
@@ -502,7 +511,7 @@ function showSlip(details, customerId, order = null) {
         ${header("سلائی کا ناپ")}
         <div class="slip-grid slip-order">
           ${pair("نام", details.name)}${pair("موبائل نمبر", phone)}
-          ${pair("سیریل نمبر", serial(customerId))}
+          ${pair("سیریل نمبر", serial(customerSerial))}
           ${order ? pair("آرڈر نمبر", orderNumber) + pair("سوٹوں کی تعداد", details.quantity) : ""}
         </div>
         <div class="slip-grid slip-measurements">
@@ -529,16 +538,37 @@ function showSms(result) {
   }
   dialog.innerHTML = `<div class="empty-icon">${icon("message")}</div>
     <h2>${tr("Clothes are ready", "کپڑے تیار ہیں")}</h2>
-    <p>${result.sms === "failed" ? tr("The SMS provider rejected this message. Send it from your phone.", "پیغام قبول نہیں ہوا۔ اپنے فون سے بھیجیں۔") : tr("Open your phone’s SMS app, then tap Send.", "فون کی میسج ایپ کھولیں، پھر بھیجیں۔")}</p>
+    <p>${result.sms === "failed" ? tr("The SMS provider rejected this message. Send it from your phone.", "پیغام قبول نہیں ہوا۔ اپنے فون سے بھیجیں۔") : tr("Automatic SMS is off for this account. Open SMS on your phone or copy the message to send it yourself.", "اس اکاؤنٹ پر خودکار ایس ایم ایس بند ہے۔ فون پر ایس ایم ایس کھولیں یا پیغام کاپی کر کے خود بھیجیں۔")}</p>
+    <p><bdi>${safe(result.phone)}</bdi></p>
     <blockquote><bdi>${safe(result.message)}</bdi></blockquote>
     <div class="dialog-actions"><form method="dialog"><button class="button secondary">${tr("Close", "بند کریں")}</button></form>
+      <button class="button secondary" type="button" id="copy-sms">${tr("Copy message", "پیغام کاپی کریں")}</button>
       <a class="button primary" href="${safe(smsLink(result.phone, result.message))}">${icon("message")} ${tr("Open SMS", "پیغام کھولیں")}</a></div>`;
+  const copy = dialog.querySelector("#copy-sms");
+  copy.hidden = !navigator.clipboard;
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(result.message);
+      copy.textContent = tr("Copied", "کاپی ہوگیا");
+    } catch {
+      copy.textContent = tr("Select the message to copy", "کاپی کرنے کے لیے پیغام منتخب کریں");
+    }
+  });
   dialog.showModal();
 }
 
 app.addEventListener("click", async event => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.id === "auth-toggle") {
+    const username = document.querySelector("[name=username]").value;
+    signingUp = !signingUp;
+    render();
+    const usernameField = document.querySelector("[name=username]");
+    usernameField.value = username;
+    usernameField.focus();
+    return;
+  }
   if (button.id === "language") {
     lang = tr("ur", "en");
     localStorage.setItem("darzi-language", lang);
@@ -560,7 +590,11 @@ app.addEventListener("click", async event => {
       toggleOrderDetails(Boolean(current.newOrder));
       updateCollarSize(fields.collarPattaType.value);
       updatePocketSize(fields.frontPocket.value);
-    } else render();
+    } else {
+      const username = document.querySelector("#login-form [name=username]")?.value;
+      render();
+      if (username !== undefined) document.querySelector("#login-form [name=username]").value = username;
+    }
     return;
   }
   if (button.id === "logout") {
@@ -588,9 +622,13 @@ app.addEventListener("click", async event => {
   if (customerId) edit(state.customers.find(customer => customer.id === customerId), Boolean(button.dataset.order));
   if (button.dataset.printCustomer) {
     const customer = state.customers.find(customer => customer.id === Number(button.dataset.printCustomer));
-    if (customer) showSlip(customer, customer.id);
+    if (customer) showSlip(customer, customer.serial_no);
   }
   if (button.dataset.receipt) await openOrderSlip(Number(button.dataset.receipt));
+  if (button.dataset.sms) {
+    const order = state.orders.find(order => order.id === Number(button.dataset.sms));
+    if (order) showSms({sms: order.sms, phone: order.recipient, message: order.message});
+  }
   if (button.dataset.ready) {
     button.disabled = true;
     try {
@@ -646,21 +684,32 @@ async function submitLogin(event) {
   event.preventDefault();
   const form = event.target;
   const submit = event.submitter;
-  submit.disabled = true;
+  const message = form.querySelector("#login-error");
+  const {username, password, confirm} = form.elements;
+  if (signingUp && password.value !== confirm.value) {
+    message.textContent = tr("The passwords do not match.", "دونوں پاس ورڈ ایک جیسے لکھیں۔");
+    message.hidden = false;
+    return;
+  }
+
+  const toggle = form.querySelector("#auth-toggle");
+  submit.disabled = toggle.disabled = true;
+  message.hidden = true;
   try {
-    await api("/api/login", {
-      username: form.elements.username.value, password: form.elements.password.value,
-    });
+    const route = signingUp ? "/api/signup" : "/api/login";
+    await api(route, {username: username.value, password: password.value});
+    signingUp = false;
     await load();
     if (!signedIn) notify(tr("Couldn’t load your account. Try again.", "اکاؤنٹ نہیں کھلا۔ دوبارہ کوشش کریں۔"));
   } catch (err) {
-    const message = form.querySelector("#login-error");
     message.textContent = {
+      "400": tr("Check your username and password.", "یوزر نیم اور پاس ورڈ چیک کریں۔"),
       "401": tr("Incorrect username or password.", "یوزر نیم یا پاس ورڈ درست نہیں ہے۔"),
+      "409": tr("This username is already taken.", "یہ یوزر نیم پہلے سے استعمال میں ہے۔"),
       "429": tr("Try again in 30 seconds.", "۳۰ سیکنڈ بعد دوبارہ کوشش کریں۔"),
-    }[err.message] || tr("Couldn’t log in. Try again.", "لاگ اِن نہیں ہوا۔ دوبارہ کوشش کریں۔");
+    }[err.message] || tr("Couldn’t continue. Try again.", "دوبارہ کوشش کریں۔");
     message.hidden = false;
-    submit.disabled = false;
+    submit.disabled = toggle.disabled = false;
   }
 }
 
@@ -692,7 +741,7 @@ app.addEventListener("submit", async event => {
     if (orderId) await openOrderSlip(orderId);
     else if (submit.value === "print") {
       const customer = state.customers.find(customer => customer.id === id);
-      if (customer) showSlip(customer, id);
+      if (customer) showSlip(customer, customer.serial_no);
     }
   } catch (err) {
     const formError = document.querySelector("#form-error");
